@@ -683,12 +683,12 @@ def _strip_markup(text: str, parse_mode) -> str:
     """Текст части для повторной отправки без разметки: у HTML снимаем теги и раскрываем сущности (&lt; → <),
     Markdown оставляем как есть (символы разметки просто станут видны)."""
     if parse_mode and str(parse_mode).upper() == 'HTML':
- # снимаем ТОЛЬКО теги, которые понимает Telegram (сырой «<» в переводе — частая причина ошибки разметки,
- # его нельзя съедать вместе с текстом до следующего «>»); раскрываем только сущности Telegram, &amp; — последним
+        # снимаем ТОЛЬКО теги, которые понимает Telegram (сырой «<» в переводе — частая причина ошибки разметки,
+        # его нельзя съедать вместе с текстом до следующего «>»); раскрываем только сущности Telegram, &amp; — последним
         t = _TG_HTML_TAG.sub('', text)
         t = re.sub(r'&#(\d+);', lambda m: chr(int(m.group(1))), t)
         t = re.sub(r'&#x([0-9a-fA-F]+);', lambda m: chr(int(m.group(1), 16)), t)
-        return t.replace('&lt;', '<').replace('&gt;', '>').replace('&quot;', '"').replace('&amp;', '&')
+        return t.replace('&lt;', '<').replace('&gt;', '>').replace('&quot;', '"').replace('&apos;', "'").replace('&amp;', '&')
     return text
 
 
@@ -3449,27 +3449,36 @@ def _voice_placeholder(message, placeholder):
     """Match only the returned object of this handler. Groups need a reply reference."""
     try:
         thread = getattr(message, 'message_thread_id', None)
+        is_topic = bool(getattr(message, 'is_topic_message', False))
+        chat_type = getattr(message.chat, 'type', None)
         if (type(message.message_id) is not int or message.message_id <= 0
                 or type(message.chat.id) is not int or not message.chat.id
                 or (thread is not None and (type(thread) is not int or thread <= 0))
-                or (getattr(message, 'is_topic_message', False) and thread is None)):
+                or (is_topic and thread is None)):
             return False
         if placeholder is None:
             return True
         origin = getattr(placeholder, 'reply_to_message', None)
         target = getattr(placeholder, 'message_thread_id', None)
+        chain_ok = (not is_topic and chat_type == 'supergroup' and thread is None
+                    and type(target) is int and target == message.message_id)
+        if is_topic:
+            thread_ok = type(target) is int and target == thread
+        else:
+            thread_ok = (type(target) is type(thread) and target == thread) or chain_ok
         same = (type(placeholder.message_id) is int and placeholder.message_id > 0
                 and placeholder.message_id != message.message_id
                 and type(placeholder.chat.id) is int and placeholder.chat.id == message.chat.id
-                and target == thread and type(target) is type(thread)
+                and thread_ok
                 and (getattr(placeholder, 'business_connection_id', None) or None)
                 == (getattr(message, 'business_connection_id', None) or None))
         if origin is None:
-            return same and getattr(message.chat, 'type', None) == 'private'
+            return same and chat_type == 'private'
         ref_thread = getattr(origin, 'message_thread_id', None)
+        allowed_ref = (thread,) if is_topic else ((message.message_id,) if chain_ok else (thread,))
         return (same and type(origin.message_id) is int and origin.message_id == message.message_id
                 and type(origin.chat.id) is int and origin.chat.id == message.chat.id
-                and (ref_thread is None or (type(ref_thread) is int and ref_thread == thread))
+                and (ref_thread is None or (type(ref_thread) is int and ref_thread in allowed_ref))
                 and getattr(origin, 'business_connection_id', None)
                 in (None, getattr(message, 'business_connection_id', None)))
     except Exception:
@@ -3566,25 +3575,52 @@ def _voice_ack(response, chat_id, business, text, parse, *, edit=None, reply_to=
         ident = response.message_id
         thread = getattr(response, 'message_thread_id', None)
         origin = getattr(response, 'reply_to_message', None)
+        topic = state.get('topic')
+        state_thread = state['thread']
+        edit_thread = getattr(edit, 'message_thread_id', None) if edit is not None else None
+        if topic is not None:
+            thread_ok = ((type(thread) is int and thread == topic)
+                         or (edit is not None and reply_to is None and thread is None
+                             and type(edit_thread) is int and edit_thread == topic))
+            allowed_ref_threads = (topic,)
+        else:
+            chain_allowed = not state['private'] and state_thread is None
+            edit_thread_ok = (
+                (type(edit_thread) is type(state_thread) and edit_thread == state_thread)
+                or (chain_allowed and type(edit_thread) is int and edit_thread == state['origin'])
+            )
+            thread_ok = (
+                (type(thread) is type(state_thread) and thread == state_thread)
+                or (edit is not None and reply_to is None and thread is None and edit_thread_ok)
+                or (chain_allowed and (reply_to is not None or edit is not None)
+                    and type(thread) is int and thread == state['origin'])
+            )
+            allowed_ref_threads = (state['origin'],) if chain_allowed else (state_thread,)
+        expected_text = _strip_markup(text, parse)
+        text_ok = (isinstance(response.text, str) and bool(response.text.strip())
+                   and (response.text == expected_text
+                        or response.text == expected_text.strip()))
         valid = (type(ident) is int and ident > 0 and ident not in state['seen']
                  and ident != state['origin']
-                 and type(thread) is type(state['thread']) and thread == state['thread']
+                 and thread_ok
                  and type(chat_id) is int and chat_id != 0 and type(response.chat.id) is int and response.chat.id == chat_id
                  and (getattr(response, 'business_connection_id', None) or None) == (business or None)
-                 and isinstance(response.text, str) and response.text.strip()
-                 and response.text == _strip_markup(text, parse))
+                 and text_ok)
         if edit is not None:
             valid = (valid and edit.chat.id == chat_id and type(edit.message_id) is int
                      and edit.message_id == ident and
                      (getattr(edit, 'business_connection_id', None) or None) == (business or None))
         if reply_to is not None:
             valid = valid and type(reply_to) is int and reply_to == state['origin']
-        if origin is not None:
-            ref_thread = getattr(origin, 'message_thread_id', None)
-            valid = (valid and type(origin.message_id) is int and origin.message_id == state['origin']
-                     and type(origin.chat.id) is int and origin.chat.id == chat_id
-                     and (ref_thread is None or (type(ref_thread) is int and ref_thread == thread))
-                     and getattr(origin, 'business_connection_id', None) in (None, business))
+        effective_origin = origin
+        if effective_origin is None and edit is not None and reply_to is None:
+            effective_origin = getattr(edit, 'reply_to_message', None)
+        if effective_origin is not None:
+            ref_thread = getattr(effective_origin, 'message_thread_id', None)
+            valid = (valid and type(effective_origin.message_id) is int and effective_origin.message_id == state['origin']
+                     and type(effective_origin.chat.id) is int and effective_origin.chat.id == chat_id
+                     and (ref_thread is None or (type(ref_thread) is int and ref_thread in allowed_ref_threads))
+                     and getattr(effective_origin, 'business_connection_id', None) in (None, business))
         elif reply_to is not None or (edit is not None and not state['private']):
             valid = False
         if valid:
