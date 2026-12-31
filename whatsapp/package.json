@@ -1,0 +1,23 @@
+{
+  "name": "sergd-whatsapp-ai-translator",
+  "version": "2.3.0",
+  "description": "WhatsApp AI voice & text translator with Baileys v7, autonomous 3-minute QR Web UI, and unified tg-format readability",
+  "main": "translator.js",
+  "scripts": {
+    "start": "node translator.js",
+    "test": "node --test test_wa_translator.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "type": "commonjs",
+  "dependencies": {
+    "@hapi/boom": "^10.0.1",
+    "@whiskeysockets/baileys": "7.0.0-rc11",
+    "dotenv": "^16.4.5",
+    "openai": "^6.34.0",
+    "pino": "^9.5.0",
+    "qrcode": "^1.5.4"
+  }
+}

@@ -1,0 +1,29 @@
+# Optional quick-start example for Telegram + WhatsApp translators.
+# Copy .env.example -> .env inside telegram/ and whatsapp/ before running:
+#   docker compose -f docker-compose.example.yml up -d
+services:
+  telegram-translator:
+    image: python:3.11-slim
+    working_dir: /app/telegram
+    env_file: ./telegram/.env
+    volumes:
+      - ./shared:/app/shared:ro
+      - ./telegram:/app/telegram
+    command: >
+      sh -c "apt-get update -qq && apt-get install -y -qq ffmpeg >/dev/null &&
+             pip install -q -r requirements.txt &&
+             python translator_bot_server.py"
+    restart: unless-stopped
+
+  whatsapp-translator:
+    image: node:20-slim
+    working_dir: /app/whatsapp
+    env_file: ./whatsapp/.env
+    ports:
+      - "127.0.0.1:8791:8791"
+    volumes:
+      - ./shared:/app/shared:ro
+      - ./whatsapp:/app/whatsapp
+    command: >
+      sh -c "npm install --no-audit --no-fund && node translator.js"
+    restart: unless-stopped

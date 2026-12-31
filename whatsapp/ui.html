@@ -1,0 +1,893 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>WhatsApp AI Translator — SergD</title>
+<meta name="description" content="Автономное подключение WhatsApp по QR на 3 минуты и двусторонний ИИ-перевод текста и голосовых.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="SergD AI Translators">
+<meta property="og:title" content="WhatsApp AI Translator">
+<meta property="og:description" content="QR по кнопке на 3 минуты без фонового вращения. Двусторонний перевод текста и голоса.">
+<meta property="og:locale" content="ru_RU">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230C0C0D'/%3E%3Cpath d='M9 17l5 5 9-11' stroke='%23D7FF3A' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<script>try{if(localStorage.getItem('wa-zephyr-theme')==='dark')document.documentElement.setAttribute('data-theme','dark')}catch(e){}</script>
+<style>
+@font-face{font-family:'Onest';font-style:normal;font-weight:300 600;font-display:swap;src:url('/fonts/onest-cyrillic-ext.woff2') format('woff2');unicode-range:U+0460-052F,U+1C80-1C8A,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F}
+@font-face{font-family:'Onest';font-style:normal;font-weight:300 600;font-display:swap;src:url('/fonts/onest-cyrillic.woff2') format('woff2');unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+@font-face{font-family:'Onest';font-style:normal;font-weight:300 600;font-display:swap;src:url('/fonts/onest-latin-ext.woff2') format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:'Onest';font-style:normal;font-weight:300 600;font-display:swap;src:url('/fonts/onest-latin.woff2') format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+
+/* Токены Гайдлайна стиля интерфейса v2.0 */
+:root{
+  --font:'Onest','Helvetica Neue',Helvetica,Arial,sans-serif;
+  --bg:#E3E4E1;
+  --fs-3xs:10px;--fs-2xs:11.5px;--fs-xs:12.5px;--fs-sm:13.5px;--fs-md:14.5px;--fs-lg:17px;--fs-xl:20px;
+  --fs-2xl:24px;--fs-3xl:28px;--fs-4xl:34px;--fs-5xl:44px;--fs-h1:54px;--fs-num:56px;
+  --heading:#0C0C0D;--text:#121213;--text-2:#5A5B5E;--muted:#9B9C9F;--faint:#C4C5C7;
+  --active-text:#0C0C0D;--focus:#0C0C0D;
+  --accent:#D7FF3A;--accent-hover:#C9F21C;--on-accent:#0C0C0D;--accent-30:rgb(215 255 58 / .30);
+  --danger:#EE4040;--up:#3E8F1C;--dn:#D93A3A;
+  --solid:#0C0C0D;--on-solid:#fff;
+  --card:linear-gradient(160deg,rgb(255 255 255 / .60),rgb(255 255 255 / .30));
+  --rim:inset 0 1px 0 rgb(255 255 255 / .95),inset 0 0 0 1px rgb(255 255 255 / .60);
+  --sh-card:var(--rim),0 24px 28px -42px rgb(20 22 26 / .40),0 1px 2px rgb(20 22 26 / .04);
+  --sh-grad:inset 0 1px 0 rgb(255 255 255 / .60),inset 0 0 0 1px rgb(255 255 255 / .30),0 24px 28px -42px rgb(20 22 26 / .40);
+  --sh-lift:inset 0 1px 0 rgb(255 255 255 / .95),0 18px 36px -26px rgb(20 22 26 / .30),0 1px 3px rgb(20 22 26 / .06);
+  --sh-knob:0 2px 4px rgb(20 22 26 / .22);
+  --glass-50:rgb(255 255 255 / .50);--field:rgb(255 255 255 / .85);--pill:rgb(255 255 255 / .72);
+  --line:rgb(18 18 19 / .08);--ring:rgb(18 18 19 / .16);--ring-22:rgb(18 18 19 / .22);
+  --fill:rgb(18 18 19 / .06);--fill-hover:rgb(18 18 19 / .12);--fill-2:rgb(18 18 19 / .04);
+  --dash:rgb(18 18 19 / .22);--sk:rgb(18 18 19 / .08);
+  --toggle:rgb(18 18 19 / .16);--toggle-on:#0C0C0D;--toggle-rim:transparent;--knob:#fff;
+  --r-btn:12px;--r-ctl:14px;--r-md:18px;--r-lg:22px;--r-card:26px;--r-pill:999px;--gap:7px;
+  --ease:cubic-bezier(.2,.7,.2,1);--spring:cubic-bezier(.32,1.35,.48,1);
+  --grain:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+html[data-theme="dark"]{
+  color-scheme:dark;--bg:#08090A;--heading:#FAFAF7;--text:#C9CACC;--text-2:#A6A7AB;--muted:#7C7D81;--faint:#44454A;
+  --active-text:#D3D4D0;--focus:#D3D4D0;
+  --accent:#C6EC3A;--accent-hover:#B6DA2C;--accent-30:rgb(198 236 58 / .30);--up:#9BD45A;--dn:#F2645F;
+  --solid:#2A2B2F;--on-solid:#DCDCD9;
+  --card:linear-gradient(160deg,rgb(30 31 33 / .60),rgb(30 31 33 / .30));
+  --rim:inset 0 1px 0 rgb(255 255 255 / .07),inset 0 0 0 1px rgb(255 255 255 / .06);
+  --sh-card:var(--rim),0 24px 28px -42px rgb(0 0 0 / .60),0 1px 2px rgb(0 0 0 / .12);
+  --sh-grad:inset 0 1px 0 rgb(255 255 255 / .08),inset 0 0 0 1px rgb(255 255 255 / .05),0 24px 28px -42px rgb(0 0 0 / .60);
+  --sh-lift:inset 0 1px 0 rgb(255 255 255 / .07),0 18px 36px -26px rgb(0 0 0 / .50),0 1px 3px rgb(0 0 0 / .16);
+  --sh-knob:0 2px 4px rgb(0 0 0 / .40);
+  --glass-50:rgb(30 31 33 / .50);--field:rgb(30 31 33 / .85);--pill:rgb(30 31 33 / .72);
+  --line:rgb(211 212 208 / .08);--ring:rgb(211 212 208 / .16);--ring-22:rgb(211 212 208 / .22);
+  --fill:rgb(211 212 208 / .06);--fill-hover:rgb(211 212 208 / .12);--fill-2:rgb(211 212 208 / .04);
+  --dash:rgb(211 212 208 / .22);--sk:rgb(211 212 208 / .08);
+  --toggle:rgb(211 212 208 / .16);--toggle-on:rgb(211 212 208 / .22);--toggle-rim:rgb(198 236 58 / .40);--knob:#C9CACC;
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+button,input,select{font:inherit;color:inherit;letter-spacing:inherit}
+button{background:none;border:0;cursor:pointer}
+svg{display:block}
+body{font-family:var(--font);color:var(--text);font-size:var(--fs-sm);letter-spacing:-.01em;background:var(--bg);-webkit-font-smoothing:antialiased;min-height:100vh}
+html:not([data-theme="dark"]) body::before{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:radial-gradient(60% 50% at 70% 0%,rgb(255 255 255 / .60),transparent 70%),radial-gradient(40% 40% at 100% 100%,rgb(255 255 255 / .30),transparent 70%)}
+html:not([data-theme="dark"]) body::after{content:'';position:fixed;inset:0;z-index:-1;pointer-events:none;
+  background:radial-gradient(30% 34% at 80% 6%,rgb(215 255 58 / .22),transparent 70%),radial-gradient(26% 30% at 98% 64%,rgb(238 64 64 / .08),transparent 70%),radial-gradient(26% 30% at 55% 60%,rgb(255 255 255 / .60),transparent 70%)}
+html[data-theme="dark"] body{background:
+  radial-gradient(110% 60% at 85% -10%,rgb(215 255 58 / .06),transparent 60%),
+  radial-gradient(80% 50% at 100% 70%,rgb(238 64 64 / .03),transparent 60%),#08090A}
+.wrap{max-width:1240px;margin:0 auto;padding:18px 30px 48px}
+.topbar{display:flex;align-items:center;justify-content:space-between;height:56px;padding:4px 0 8px}
+.brand{display:flex;align-items:baseline;gap:8px;font-size:var(--fs-2xl);letter-spacing:.07em}
+.brand b{font-weight:600;color:var(--text)}
+.brand span{font-weight:300;letter-spacing:-.02em;color:var(--muted)}
+.top-actions{display:flex;align-items:center;gap:8px}
+.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.icobtn{position:relative;width:42px;height:42px;border-radius:var(--r-ctl);display:grid;place-items:center;
+  background:var(--glass-50);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);box-shadow:var(--sh-lift);transition:transform .2s,color .2s}
+.icobtn:hover{color:var(--active-text)}
+.icobtn:active{transform:scale(.95)}
+.icobtn:focus-visible{outline:none;box-shadow:var(--sh-lift),inset 0 0 0 1.5px var(--focus)}
+.ph{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin:14px 0 20px}
+.ph h1{font-size:var(--fs-h1);font-weight:300;letter-spacing:-.05em;line-height:1.05;color:var(--heading)}
+.ph .sub{margin-top:8px;font-size:var(--fs-sm);color:var(--muted);max-width:80ch}
+.bento{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));grid-auto-rows:minmax(112px,auto);gap:var(--gap)}
+.bento>*,.card,.ph>div{min-width:0}
+.row-gap{margin-top:14px}
+.c4{grid-column:span 4}.c5{grid-column:span 5}.c7{grid-column:span 7}.c12{grid-column:span 12}.r2{grid-row:span 2}
+.card{position:relative;display:flex;flex-direction:column;overflow:hidden;border-radius:var(--r-card);padding:20px 22px;
+  background:var(--card);box-shadow:var(--sh-card);animation:pop .55s var(--ease) both}
+.card:nth-child(2){animation-delay:35ms}.card:nth-child(3){animation-delay:70ms}
+@keyframes pop{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.card{animation:none}}
+.ch{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.cl{display:flex;align-items:center;gap:7px;font-size:var(--fs-md);color:var(--text-2)}
+.cl .ic{color:var(--muted)}
+.num{margin-top:auto;padding-top:16px;font-size:var(--fs-num);font-weight:300;letter-spacing:-.055em;line-height:1;color:var(--heading);font-variant-numeric:tabular-nums}
+.num small{display:inline-block;vertical-align:top;margin:.2em 0 0 6px;font-size:max(13px,.27em);font-weight:400;line-height:1.2;letter-spacing:-.005em;color:var(--muted)}
+.num.word{font-size:var(--fs-4xl);letter-spacing:-.04em}
+.cap{margin-top:8px;font-size:var(--fs-sm);color:var(--muted);line-height:1.4}
+.g{isolation:isolate;box-shadow:var(--sh-grad)}
+.g::before{content:'';position:absolute;inset:-25%;z-index:-2;filter:blur(36px);clip-path:inset(16.667% round var(--r-card))}
+.g::after{content:'';position:absolute;inset:0;z-index:-1;background-image:var(--grain);opacity:.20;mix-blend-mode:soft-light;pointer-events:none}
+.g-lime{color:#0C0C0D}
+.g-lime::before{inset:-30%;filter:blur(42px);clip-path:inset(18.75% round var(--r-card));background:
+  radial-gradient(34% 40% at 62% 58%,rgb(215 255 58 / .95),transparent 74%),
+  radial-gradient(52% 56% at 30% 84%,rgb(196 214 110 / .60),transparent 72%),
+  radial-gradient(48% 52% at 14% 10%,rgb(238 240 232 / .95),transparent 70%),
+  radial-gradient(40% 46% at 94% 8%,rgb(196 202 180 / .50),transparent 70%),
+  radial-gradient(60% 60% at 72% 104%,rgb(88 102 46 / .12),transparent 72%),#DDE2C8;background-color:#D9DFB0}
+.g-lime .cl,.g-lime .cap{color:rgb(18 18 19 / .72)}
+.g-lime .cl .ic{color:rgb(18 18 19 / .60)}
+.g-lime .num small{color:rgb(18 18 19 / .55)}
+html[data-theme="dark"] .g-lime{background:#141513;color:var(--text);box-shadow:inset 0 1px 0 rgb(198 236 58 / .40),inset 0 0 0 1px rgb(198 236 58 / .16),0 24px 28px -42px rgb(0 0 0 / .60)}
+html[data-theme="dark"] .g-lime::before{background:radial-gradient(60% 65% at 100% 100%,rgb(198 236 58 / .20),transparent 70%),#141513}
+html[data-theme="dark"] .g-lime :is(.cl,.cap){color:var(--text-2)}
+html[data-theme="dark"] .g-lime :is(.cl .ic,.num small){color:var(--muted)}
+.stk{display:flex;height:10px;gap:3px;margin-top:12px}
+.stk i{display:block;height:10px;border-radius:var(--r-pill);background:var(--fill-hover);transition:width .25s linear,background .25s}
+.stk i.on{background:var(--accent)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:38px;padding:0 14px;border-radius:var(--r-btn);font-size:var(--fs-sm);
+  background:var(--fill);color:var(--heading);box-shadow:inset 0 0 0 1px var(--line);white-space:nowrap;
+  transition:transform .2s,background .2s,color .2s,box-shadow .2s}
+.btn:hover{background:var(--fill-hover)}
+.btn:active{transform:scale(.95)}
+.btn:focus-visible{outline:none;box-shadow:inset 0 0 0 1.5px var(--focus)}
+.btn .ic{width:14px;height:14px}
+.btn.primary{background:var(--accent);color:var(--on-accent);box-shadow:none;font-weight:500}
+.btn.primary:hover{background:var(--accent-hover)}
+.btn.outline{background:transparent;color:var(--text);box-shadow:inset 0 0 0 1px var(--ring)}
+.btn.outline:hover{background:var(--fill)}
+.btn.danger{color:var(--danger);box-shadow:inset 0 0 0 1px rgb(238 64 64 / .50)}
+.btn.lg{height:44px;padding:0 20px;font-weight:500}
+.btn:disabled{opacity:.38;pointer-events:none}
+.pulse{position:relative;width:8px;height:8px;border-radius:50%;background:var(--active-text);flex:none}
+.pulse::after{content:'';position:absolute;inset:0;border-radius:inherit;background:var(--active-text);animation:pulse 2s infinite}
+@keyframes pulse{0%{transform:scale(1);opacity:.5}70%,100%{transform:scale(3);opacity:0}}
+.li{display:flex;gap:12px;align-items:flex-start;padding:10px 0;font-size:var(--fs-md);border-bottom:1px solid var(--line)}
+.li:last-child{border:0}
+.li .nb{flex:0 0 22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+  font-size:var(--fs-2xs);font-weight:500;background:var(--heading);color:var(--bg);margin-top:2px}
+.li .tx{line-height:1.45;color:var(--text)}
+.li .tx small{display:block;font-size:var(--fs-xs);color:var(--muted);margin-top:2px}
+.qr-stage{display:flex;flex-direction:column;align-items:center;gap:14px;padding:18px 0 6px}
+.qr-frame{width:min(264px,100%);aspect-ratio:1/1;border-radius:20px;background:#fff;padding:12px;display:grid;place-items:center;box-shadow:inset 0 0 0 1px var(--line)}
+.qr-frame img{width:100%;height:100%;max-width:240px;max-height:240px;display:block}
+.sk{width:220px;height:220px;border-radius:14px;background:var(--sk);animation:wait 1.1s var(--ease) infinite}
+@keyframes wait{50%{opacity:.45}}
+.qr-meta{font-size:var(--fs-sm);color:var(--text-2);text-align:center;line-height:1.5;font-variant-numeric:tabular-nums}
+.qr-meta b{font-weight:500;color:var(--heading)}
+.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px;align-items:center}
+.confirm-line{margin-top:14px;padding-top:14px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
+.confirm-line p{font-size:var(--fs-sm);color:var(--text-2);line-height:1.45}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}
+.srch{flex:1;min-width:190px;display:flex;align-items:center;gap:8px;height:40px;padding:0 14px;border-radius:var(--r-ctl);
+  background:var(--field);box-shadow:inset 0 0 0 1px var(--line);cursor:text;transition:box-shadow .2s}
+.srch:focus-within{box-shadow:inset 0 0 0 1.5px var(--focus)}
+.srch .ic{width:15px;height:15px;color:var(--muted)}
+.srch input{flex:1;min-width:0;border:0;background:none;outline:none;font-size:var(--fs-sm);color:var(--text)}
+.add-form{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) 82px auto;gap:8px;margin-top:10px}
+.inp{width:100%;height:40px;font-size:var(--fs-sm);color:var(--text);padding:0 12px;border:0;border-radius:var(--r-ctl);
+  background:var(--field);box-shadow:inset 0 0 0 1px var(--line);outline:none;transition:box-shadow .2s}
+.inp:focus{box-shadow:inset 0 0 0 1.5px var(--focus)}
+select.inp{appearance:none;-webkit-appearance:none;padding-right:28px;background:var(--field) no-repeat right 10px center/12px 12px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.rule-note{display:flex;align-items:flex-start;gap:8px;margin-top:14px;font-size:var(--fs-xs);color:var(--text-2);line-height:1.45}
+.rule-note .ic{width:15px;height:15px;color:var(--up);margin-top:1px}
+.rows{margin-top:10px}
+.row{display:grid;grid-template-columns:minmax(0,1.8fr) 68px 72px 72px;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);font-size:var(--fs-sm)}
+.row>*{min-width:0}
+.row:last-child{border-bottom:0}
+.row.head{padding:8px 0;color:var(--muted);font-size:var(--fs-2xs);text-transform:uppercase;letter-spacing:.09em}
+.row b{display:block;font-weight:500;line-height:1.3;color:var(--heading);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row em{display:block;font-style:normal;font-size:var(--fs-xs);line-height:1.3;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tgl{position:relative;width:46px;height:26px;border-radius:var(--r-pill);background:var(--toggle);flex:none;vertical-align:middle;transition:background .25s}
+.tgl i{position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:var(--knob);box-shadow:var(--sh-knob);transition:transform .35s var(--spring)}
+.tgl.on{background:var(--toggle-on);box-shadow:inset 0 0 0 1px var(--toggle-rim)}
+.tgl.on i{transform:translateX(20px);background:var(--accent)}
+.tgl:focus-visible{outline:none;box-shadow:0 0 0 2px var(--focus)}
+.inline-msg{margin-top:10px;font-size:var(--fs-xs);color:var(--text-2);line-height:1.45}
+.inline-msg.err{color:var(--dn)}
+.empty{padding:20px 0 8px;font-size:var(--fs-sm);color:var(--muted);line-height:1.5}
+.howto{display:flex;gap:10px;align-items:flex-start;font-size:var(--fs-sm);line-height:1.5;color:var(--text-2);max-width:80ch;margin-top:14px}
+.howto .ic{flex:0 0 18px;margin-top:2px;color:var(--muted)}
+.howto b{font-weight:500;color:var(--heading)}
+details.more>summary{display:flex;align-items:center;gap:12px;min-height:44px;cursor:pointer;list-style:none;border-radius:var(--r-btn);font-size:var(--fs-md);color:var(--heading)}
+details.more>summary::-webkit-details-marker{display:none}
+details.more>summary::after{content:"Показать";margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:6px;
+  height:32px;padding:0 30px 0 12px;border-radius:var(--r-btn);font-size:var(--fs-sm);color:var(--heading);
+  background:var(--fill) no-repeat right 10px center/12px 12px;box-shadow:inset 0 0 0 1px var(--line);
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5l3 3 3-3' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+details.more[open]>summary::after{content:"Скрыть";
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 7.5l3-3 3 3' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+details.more>summary:hover::after{background-color:var(--fill-hover)}
+details.more>summary:focus-visible{outline:none;box-shadow:0 0 0 2px var(--focus)}
+.cmd-list{margin-top:10px;border-top:1px solid var(--line);padding-top:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px 24px}
+.cmd-item b{font-weight:500;color:var(--heading);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--fs-sm)}
+.cmd-item span{display:block;color:var(--text-2);font-size:var(--fs-xs);margin-top:2px;line-height:1.4}
+.hidden{display:none !important}
+.error-card{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:14px}
+.error-card p{font-size:var(--fs-sm);color:var(--text-2)}
+@media (max-width:1040px){
+  .wrap{padding:16px 20px 44px}
+  .c4{grid-column:span 6}.r2{grid-row:auto}
+  .c5,.c7{grid-column:span 12}
+  .ph h1{font-size:var(--fs-5xl)}
+}
+@media (max-width:760px){
+  html,body{overflow-x:hidden}
+  .wrap{padding:12px 14px 40px}
+  .brand{font-size:var(--fs-xl)}
+  .ph h1{font-size:var(--fs-4xl);word-break:break-word}
+  .bento{grid-template-columns:minmax(0,1fr)}
+  .c4,.c5,.c7,.c12{grid-column:auto}
+  .add-form{grid-template-columns:minmax(0,1fr)}
+  .row{grid-template-columns:minmax(0,1fr) 64px 52px 52px;gap:6px}
+  .actions .btn{width:100%}
+  .card{padding:18px 16px}
+  body{font-size:14px}
+}
+@media (pointer:coarse){
+  .btn,.icobtn,details.more>summary::after{min-height:44px}
+  .tgl{width:52px;height:30px}
+  .tgl i{width:24px;height:24px}
+  .tgl.on i{transform:translateX(22px)}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="brand"><b>SERGD</b><span>AI Translators</span></div>
+    <div class="top-actions">
+      <button id="refreshBtn" class="icobtn" type="button" title="Обновить состояние" aria-label="Обновить состояние">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
+      <button id="themeBtn" class="icobtn" type="button" title="Переключить тему" aria-label="Переключить тему">
+        <svg id="themeIcon" class="ic" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <section class="ph">
+    <div>
+      <h1>WhatsApp · Переводчик</h1>
+      <p class="sub">Автономное подключение по QR на 3 минуты и двусторонний перевод текста и голоса RU ↔ EN</p>
+    </div>
+  </section>
+
+  <div id="errorBanner" class="card error-card hidden" role="alert">
+    <p id="errorText">Не удалось связаться со службой на сервере.</p>
+    <button id="retryBtn" class="btn outline" type="button">Повторить</button>
+  </div>
+
+  <section class="bento" aria-label="Ключевые показатели">
+    <article id="statusCard" class="card c4 r2 g g-lime">
+      <div class="ch">
+        <div class="cl">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+          <span>Состояние</span>
+        </div>
+        <span id="livePulse" class="pulse hidden" aria-hidden="true"></span>
+      </div>
+      <div id="statusValue" class="num word">Ожидание</div>
+      <p id="statusCaption" class="cap">QR в фоне не крутится. Нажмите кнопку ниже, когда будете готовы.</p>
+    </article>
+
+    <article class="card c4 r2">
+      <div class="ch">
+        <div class="cl">
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span>Таймер окна</span>
+        </div>
+      </div>
+      <div id="timerValue" class="num">Выкл<small>3 мин</small></div>
+      <div class="stk" aria-hidden="true">
+        <i id="sessionBar" style="width:0%"></i>
+        <i id="qrBar" style="width:0%"></i>
+      </div>
+      <p id="timerCaption" class="cap">Через 3 минуты без сканирования окно закрывается само.</p>
+    </article>
+
+    <article class="card c4 r2">
+      <div class="ch">
+        <div class="cl">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M4 5h10"/><path d="M9 3v2"/><path d="M6 5c0 4 2.5 7.5 6 9"/><path d="M11 5c0 3.5-2.5 7-6 9"/><path d="M13 19l4-10 4 10"/><path d="M14.5 15.5h5"/></svg>
+          <span>Активные чаты</span>
+        </div>
+      </div>
+      <div id="activeValue" class="num">0<small>RU ↔ EN</small></div>
+      <p id="activeCaption" class="cap">Добавьте контакт ниже или отправьте #translate в чате.</p>
+    </article>
+  </section>
+
+  <section class="bento row-gap">
+    <article class="card c5">
+      <div class="ch">
+        <div class="cl">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM20 14v3M14 20h6"/></svg>
+          <span>Подключение номера</span>
+        </div>
+      </div>
+
+      <div id="standbyPane">
+        <ol style="display:block;border:0;padding:12px 0 0;list-style:none">
+          <li class="li"><span class="nb">1</span><span class="tx">Нажмите «Показать QR-код»<small>Откроется одноразовое окно на 3 минуты</small></span></li>
+          <li class="li"><span class="nb">2</span><span class="tx">Отсканируйте код в WhatsApp<small>Настройки → Связанные устройства → Привязать</small></span></li>
+          <li class="li"><span class="nb">3</span><span class="tx">После входа окно закроется само<small>Переводчик продолжит работать на сервере</small></span></li>
+        </ol>
+        <div class="actions">
+          <button id="startBtn" class="btn primary lg" type="button">Показать QR-код</button>
+        </div>
+      </div>
+
+      <div id="pairingPane" class="hidden">
+        <div class="qr-stage">
+          <div class="qr-frame">
+            <img id="qrImg" class="hidden" alt="QR-код для подключения WhatsApp">
+            <div id="qrSkeleton" class="sk" aria-label="Загрузка QR-кода"></div>
+          </div>
+          <div id="qrMeta" class="qr-meta">Запрашиваю свежий QR-код у WhatsApp…</div>
+        </div>
+        <div class="actions" style="justify-content:center">
+          <button id="stopBtn" class="btn outline" type="button">Остановить окно QR</button>
+        </div>
+      </div>
+
+      <div id="connectedPane" class="hidden">
+        <ol style="display:block;border:0;padding:12px 0 0;list-style:none">
+          <li class="li"><span class="nb">1</span><span class="tx" id="connectedLine">Номер подключён<small id="connectedSub">Готово к переводу текста и голосовых</small></span></li>
+          <li class="li"><span class="nb">2</span><span class="tx">Ваши русские сообщения переводятся на английский<small>Текст правится на месте, голосовые уходят переводом ниже</small></span></li>
+          <li class="li"><span class="nb">3</span><span class="tx">Входящие английские сообщения и голосовые переводятся на русский<small>Ответ приходит цитатой прямо под сообщением</small></span></li>
+        </ol>
+        <div class="actions">
+          <button id="switchAskBtn" class="btn primary" type="button">Подключить другой номер</button>
+          <button id="disconnectAskBtn" class="btn outline" type="button">Отключить номер</button>
+        </div>
+        <div id="confirmBox" class="confirm-line hidden">
+          <p id="confirmText"></p>
+          <div class="actions" style="margin-top:0">
+            <button id="confirmYesBtn" class="btn danger" type="button">Подтвердить</button>
+            <button id="confirmNoBtn" class="btn outline" type="button">Отмена</button>
+          </div>
+        </div>
+      </div>
+
+      <p id="pairNotice" class="inline-msg hidden"></p>
+    </article>
+
+    <article class="card c7">
+      <div class="ch">
+        <div class="cl">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          <span>Чаты с переводом</span>
+        </div>
+      </div>
+
+      <div id="autoRuleWrap" class="rule-note hidden">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>
+        <span id="autoRuleNote"></span>
+      </div>
+
+      <div class="toolbar">
+        <label class="srch">
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+          <input id="searchInput" type="search" placeholder="Поиск по имени или номеру (+1…, последние 4 цифры)" autocomplete="off">
+        </label>
+      </div>
+
+      <form id="addForm" class="add-form">
+        <input id="addPhone" class="inp" type="tel" placeholder="Номер телефона (+62…)" autocomplete="off" required>
+        <input id="addName" class="inp" type="text" placeholder="Имя (например Alex)" autocomplete="off">
+        <select id="addLang" class="inp" aria-label="Язык перевода">
+          <option value="en">EN</option>
+          <option value="id">ID</option>
+          <option value="th">TH</option>
+          <option value="zh">ZH</option>
+          <option value="de">DE</option>
+          <option value="es">ES</option>
+          <option value="fr">FR</option>
+          <option value="tr">TR</option>
+        </select>
+        <button class="btn outline" type="submit">Включить</button>
+      </form>
+      <p id="chatNotice" class="inline-msg hidden"></p>
+
+      <div class="rows">
+        <div class="row head">
+          <span>Контакт</span>
+          <span>Язык</span>
+          <span>Перевод</span>
+          <span>Озвучка</span>
+        </div>
+        <div id="chatRows"></div>
+      </div>
+      <div id="emptyChats" class="empty hidden">По этому запросу контактов пока нет.</div>
+    </article>
+  </section>
+
+  <section class="bento row-gap">
+    <article class="card c12">
+      <details class="more">
+        <summary>Команды в самом чате WhatsApp</summary>
+        <div class="cmd-list">
+          <div class="cmd-item"><b>#translate en</b><span>Включает RU ↔ EN для этого чата</span></div>
+          <div class="cmd-item"><b>#stop</b><span>Выключает переводчик в чате</span></div>
+          <div class="cmd-item"><b>#tts on</b><span>Включает голосовую озвучку переводов</span></div>
+          <div class="cmd-item"><b>#tts off</b><span>Выключает голосовую озвучку</span></div>
+          <div class="cmd-item"><b>#status</b><span>Показывает текущие настройки чата</span></div>
+        </div>
+      </details>
+      <p class="howto">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+        <span><b>Как это работает.</b> В ожидании служба не держит сокет и не крутит QR. Окно открывается только по кнопке ровно на 3 минуты, каждый код обновляется каждые 30 секунд. Старые сообщения из истории после привязки не переводятся.</span>
+      </p>
+    </article>
+  </section>
+</div>
+
+<script>
+'use strict';
+const THEME_KEY = 'wa-zephyr-theme';
+const root = document.documentElement;
+const themeBtn = document.getElementById('themeBtn');
+const themeIcon = document.getElementById('themeIcon');
+
+function syncThemeIcon() {
+  const dark = root.getAttribute('data-theme') === 'dark';
+  themeIcon.innerHTML = dark
+    ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>'
+    : '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>';
+}
+syncThemeIcon();
+themeBtn.addEventListener('click', () => {
+  const nextDark = root.getAttribute('data-theme') !== 'dark';
+  if (nextDark) root.setAttribute('data-theme', 'dark');
+  else root.removeAttribute('data-theme');
+  try { localStorage.setItem(THEME_KEY, nextDark ? 'dark' : 'light'); } catch (_) {}
+  syncThemeIcon();
+});
+
+const REASON_TEXT = {
+  no_session: 'Номер не привязан. Нажмите «Показать QR-код», когда будете готовы.',
+  qr_timeout_3m: 'Прошло 3 минуты без сканирования — окно QR закрыто автоматически.',
+  stopped_by_user: 'Окно QR остановлено вручную. Сервис ждёт следующего запуска.',
+  logged_out: 'WhatsApp завершил прежнюю сессию. Подключите номер заново по кнопке.',
+  forbidden: 'Доступ прежней сессии ограничен. Привяжите номер заново.',
+  bad_session: 'Прежняя сессия устарела. Откройте окно QR для новой привязки.',
+  disconnected_by_user: 'Номер отключён. Можно подключить любой другой номер.',
+  connection_replaced: 'Подключение перехватило другое устройство. Нажмите кнопку для привязки.',
+  reconnect_limit: 'Связь с WhatsApp прервалась. Откройте окно QR для переподключения.',
+};
+
+let lastStatus = null;
+let serverOffsetMs = 0;
+let pollTimer = null;
+let searchTimer = null;
+let pendingConfirm = null;
+let lastQuery = '';
+let lastRenderedQuery = '';
+let busyAction = false;
+const LANG_CHOICES = ['en', 'id', 'th', 'zh', 'de', 'es', 'fr', 'tr', 'ar', 'ja', 'ko', 'pt', 'vi', 'ms', 'hi', 'mn'];
+
+const el = (id) => document.getElementById(id);
+
+function fmtClock(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function showNotice(id, text, isErr = false) {
+  const node = el(id);
+  if (!text) {
+    node.textContent = '';
+    node.classList.add('hidden');
+    return;
+  }
+  node.textContent = text;
+  node.className = isErr ? 'inline-msg err' : 'inline-msg';
+}
+
+function setBannerError(msg) {
+  const banner = el('errorBanner');
+  if (!msg) {
+    banner.classList.add('hidden');
+    return;
+  }
+  el('errorText').textContent = msg;
+  banner.classList.remove('hidden');
+}
+
+function updateLiveTimers() {
+  if (!lastStatus) return;
+  const now = Date.now() + serverOffsetMs;
+  const inPairing = lastStatus.state === 'PAIRING_QR';
+  const sessionBar = el('sessionBar');
+  const qrBar = el('qrBar');
+
+  if (!inPairing) {
+    sessionBar.style.width = '0%';
+    sessionBar.className = '';
+    qrBar.style.width = '0%';
+    qrBar.className = '';
+    if (lastStatus.state === 'CONNECTED') {
+      el('timerValue').innerHTML = 'Активен<small>24/7</small>';
+      el('timerCaption').textContent = 'Переводчик работает на сервере без участия этой страницы.';
+    } else if (lastStatus.state === 'RECONNECTING') {
+      el('timerValue').innerHTML = 'Связь<small>повтор</small>';
+      el('timerCaption').textContent = 'Восстанавливаю сохранённое подключение WhatsApp.';
+    } else {
+      el('timerValue').innerHTML = 'Выкл<small>3 мин</small>';
+      el('timerCaption').textContent = 'QR в фоне не крутится. Окно живёт 3 минуты после нажатия.';
+    }
+    return;
+  }
+
+  const sessLeft = lastStatus.pairingDeadlineAt
+    ? Math.max(0, Math.ceil((lastStatus.pairingDeadlineAt - now) / 1000))
+    : 0;
+  const qrLeft = lastStatus.qrExpiresAt
+    ? Math.max(0, Math.ceil((lastStatus.qrExpiresAt - now) / 1000))
+    : 0;
+  const sessPct = Math.min(100, Math.max(0, Math.round((sessLeft / 180) * 100)));
+  const qrPct = Math.min(100, Math.max(0, Math.round((qrLeft / 30) * 100)));
+
+  el('timerValue').innerHTML = `${fmtClock(sessLeft)}<small>из 03:00</small>`;
+  sessionBar.style.width = `${Math.round(sessPct * 0.72)}%`;
+  sessionBar.className = 'on';
+  qrBar.style.width = `${Math.round(qrPct * 0.28)}%`;
+  qrBar.className = qrLeft > 0 ? 'on' : '';
+
+  if (lastStatus.postScanGrace) {
+    el('timerCaption').textContent = 'Код отсканирован. Завершаю защищённое рукопожатие.';
+    el('qrMeta').textContent = 'Код принят телефоном — завершаю подключение…';
+  } else if (lastStatus.qrDataUrl) {
+    el('timerCaption').textContent = `До автоотключения ${fmtClock(sessLeft)}. Текущий код обновится через ${qrLeft} с.`;
+    el('qrMeta').innerHTML = `Автоотключение через <b>${fmtClock(sessLeft)}</b> · обновление кода через <b>${qrLeft} с</b>`;
+  } else {
+    el('timerCaption').textContent = `До автоотключения ${fmtClock(sessLeft)}. Ожидаю код от WhatsApp.`;
+    el('qrMeta').textContent = 'Запрашиваю свежий QR-код у WhatsApp…';
+  }
+}
+
+function renderChats(chats) {
+  const host = el('chatRows');
+  const qRaw = lastQuery.trim();
+  const q = qRaw.toLowerCase();
+  const qDigits = q.replace(/\D/g, '');
+  // Если сервер уже отфильтровал под этот же запрос, показываем его выдачу целиком (она включает скрытые за лимитом 200 номера).
+  const serverFiltered = lastRenderedQuery === qRaw;
+  const filtered = (chats || []).filter((c) => {
+    if (!q || serverFiltered) return true;
+    return (c.displayName || '').toLowerCase().includes(q)
+      || (c.maskedId || '').toLowerCase().includes(q)
+      || (qDigits.length >= 2 && (c.maskedId || '').replace(/\D/g, '').includes(qDigits))
+;
+  });
+
+  host.textContent = '';
+  const emptyEl = el('emptyChats');
+  emptyEl.textContent = '';
+  if (filtered.length === 0) {
+    emptyEl.classList.remove('hidden');
+    const p = document.createElement('span');
+    p.textContent = qRaw
+      ? 'По этому запросу контактов не найдено. '
+      : 'Контактов пока нет. После сканирования QR список подтянется из WhatsApp автоматически.';
+    emptyEl.appendChild(p);
+    if (qDigits.length >= 7 && qDigits.length <= 15) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn outline';
+      btn.style.marginTop = '10px';
+      btn.style.display = 'inline-flex';
+      btn.textContent = 'Включить перевод для этого номера';
+      btn.addEventListener('click', () => quickAddPhone(qRaw));
+      emptyEl.appendChild(document.createElement('br'));
+      emptyEl.appendChild(btn);
+    }
+  } else {
+    emptyEl.classList.add('hidden');
+  }
+
+  for (const c of filtered) {
+    const row = document.createElement('div');
+    row.className = 'row';
+
+    const colName = document.createElement('div');
+    const title = document.createElement('b');
+    title.textContent = c.displayName;
+    const sub = document.createElement('em');
+    sub.textContent = c.isAutoContact
+      ? `Автоправило · ${c.maskedId}`
+      : c.manualOff
+        ? `Выключен вручную · ${c.maskedId}`
+        : c.maskedId;
+    colName.appendChild(title);
+    colName.appendChild(sub);
+
+    const colLang = document.createElement('select');
+    colLang.className = 'inp';
+    colLang.style.cssText = 'height:32px;padding:0 20px 0 8px;font-size:var(--fs-xs)';
+    colLang.setAttribute('aria-label', `Язык перевода для ${c.displayName}`);
+    const curLang = String(c.targetLang || 'en').toLowerCase();
+    for (const code of LANG_CHOICES) {
+      const opt = document.createElement('option');
+      opt.value = code;
+      opt.textContent = code.toUpperCase();
+      if (code === curLang) opt.selected = true;
+      colLang.appendChild(opt);
+    }
+    colLang.addEventListener('change', (e) => toggleChat(c.chatKey, { targetLang: e.target.value }));
+
+    const colOn = document.createElement('div');
+    const tglOn = document.createElement('button');
+    tglOn.type = 'button';
+    tglOn.className = c.enabled ? 'tgl on' : 'tgl';
+    tglOn.setAttribute('role', 'switch');
+    tglOn.setAttribute('aria-checked', String(c.enabled));
+    tglOn.setAttribute('aria-label', `Перевод для ${c.displayName}`);
+    tglOn.innerHTML = '<i></i>';
+    tglOn.addEventListener('click', () => toggleChat(c.chatKey, { enabled: !c.enabled, targetLang: c.targetLang || 'en' }));
+    colOn.appendChild(tglOn);
+
+    const colTts = document.createElement('div');
+    const tglTts = document.createElement('button');
+    tglTts.type = 'button';
+    tglTts.className = c.tts ? 'tgl on' : 'tgl';
+    tglTts.setAttribute('role', 'switch');
+    tglTts.setAttribute('aria-checked', String(c.tts));
+    tglTts.setAttribute('aria-label', `Озвучка для ${c.displayName}`);
+    tglTts.innerHTML = '<i></i>';
+    tglTts.addEventListener('click', () => toggleChat(c.chatKey, { tts: !c.tts }));
+    colTts.appendChild(tglTts);
+
+    row.appendChild(colName);
+    row.appendChild(colLang);
+    row.appendChild(colOn);
+    row.appendChild(colTts);
+    host.appendChild(row);
+  }
+}
+
+function renderStatus(st) {
+  lastStatus = st;
+  if (typeof st.serverTimeMs === 'number') {
+    serverOffsetMs = st.serverTimeMs - Date.now();
+  }
+  setBannerError('');
+
+  const statusCard = el('statusCard');
+  const pulse = el('livePulse');
+  const stVal = el('statusValue');
+  const stCap = el('statusCaption');
+  const standbyPane = el('standbyPane');
+  const pairingPane = el('pairingPane');
+  const connectedPane = el('connectedPane');
+
+  standbyPane.classList.add('hidden');
+  pairingPane.classList.add('hidden');
+  connectedPane.classList.add('hidden');
+
+  if (st.state === 'CONNECTED') {
+    statusCard.className = 'card c4 r2';
+    pulse.classList.remove('hidden');
+    stVal.textContent = 'Подключён';
+    const name = st.account?.name || 'WhatsApp';
+    const phone = st.account?.maskedPhone || '—';
+    stCap.textContent = `${name} (${phone}). Переводчик работает на сервере.`;
+    el('connectedLine').firstChild.textContent = `${name} · ${phone}`;
+    el('connectedSub').textContent = 'Окно QR закрыто автоматически после входа';
+    connectedPane.classList.remove('hidden');
+  } else if (st.state === 'PAIRING_QR') {
+    statusCard.className = 'card c4 r2 g g-lime';
+    pulse.classList.remove('hidden');
+    stVal.textContent = 'Ждёт скан';
+    stCap.textContent = 'Отсканируйте QR в разделе «Связанные устройства» WhatsApp.';
+    pairingPane.classList.remove('hidden');
+    const qrImg = el('qrImg');
+    const qrSk = el('qrSkeleton');
+    if (st.qrDataUrl) {
+      if (qrImg.getAttribute('src') !== st.qrDataUrl) qrImg.setAttribute('src', st.qrDataUrl);
+      qrImg.classList.remove('hidden');
+      qrSk.classList.add('hidden');
+    } else {
+      qrImg.classList.add('hidden');
+      qrSk.classList.remove('hidden');
+    }
+  } else if (st.state === 'RECONNECTING') {
+    statusCard.className = 'card c4 r2';
+    pulse.classList.remove('hidden');
+    stVal.textContent = 'Подключение';
+    stCap.textContent = 'Восстанавливаю сохранённую сессию WhatsApp.';
+    standbyPane.classList.remove('hidden');
+  } else {
+    statusCard.className = 'card c4 r2 g g-lime';
+    pulse.classList.add('hidden');
+    stVal.textContent = 'Ожидание';
+    stCap.textContent = REASON_TEXT[st.lastReason] || REASON_TEXT.no_session;
+    standbyPane.classList.remove('hidden');
+  }
+
+  const enabledCount = Number(st.totalEnabled || 0);
+  el('activeValue').innerHTML = `${enabledCount}<small>RU ↔ EN</small>`;
+  const ar = st.autoRule || { configured: false, matchedCount: 0, enabledCount: 0, targetLang: 'en' };
+  const wrap = el('autoRuleWrap');
+  if (ar.configured) {
+    wrap.classList.remove('hidden');
+    el('autoRuleNote').textContent = `Автоправило включено для RU ↔ ${(ar.targetLang || 'en').toUpperCase()} (${ar.enabledCount} из ${ar.matchedCount}).`;
+  } else {
+    wrap.classList.add('hidden');
+  }
+  el('activeCaption').textContent = enabledCount > 0
+    ? 'Включённые чаты переводятся автоматически (текст и голос).'
+    : 'Добавьте контакт ниже или отправьте #translate в нужном чате.';
+
+  renderChats(st.chats || []);
+  updateLiveTimers();
+  schedulePoll();
+}
+
+function schedulePoll() {
+  if (pollTimer) clearTimeout(pollTimer);
+  const inPairing = lastStatus && lastStatus.state === 'PAIRING_QR';
+  const delay = document.hidden ? 15000 : (inPairing ? 1500 : 7000);
+  pollTimer = setTimeout(fetchStatus, delay);
+}
+
+async function fetchStatus() {
+  const qReq = lastQuery.trim();
+  const url = qReq ? `/api/status?q=${encodeURIComponent(qReq)}` : '/api/status';
+  try {
+    const r = await fetch(url, { cache: 'no-store' });
+    if (r.status === 401) {
+      setBannerError('Сессия входа истекла — обновите страницу, чтобы ввести пароль заново.');
+      return;
+    }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    // Игнорируем запоздалый ответ старого поискового запроса.
+    if (qReq !== lastQuery.trim()) return;
+    lastRenderedQuery = qReq;
+    renderStatus(data);
+  } catch (_) {
+    setBannerError('Нет связи со службой переводчика на сервере. Повторю попытку автоматически.');
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(fetchStatus, 8000);
+  }
+}
+
+async function postAction(endpoint, payload = {}) {
+  const r = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WA-Action': '1' },
+    body: JSON.stringify(payload),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+async function runPairAction(endpoint, okMsg) {
+  if (busyAction) return;
+  busyAction = true;
+  el('startBtn').disabled = true;
+  el('stopBtn').disabled = true;
+  el('confirmYesBtn').disabled = true;
+  showNotice('pairNotice', '');
+  try {
+    await postAction(endpoint);
+    if (okMsg) showNotice('pairNotice', okMsg);
+    pendingConfirm = null;
+    el('confirmBox').classList.add('hidden');
+    await fetchStatus();
+  } catch (err) {
+    showNotice('pairNotice', err.message || 'Не удалось выполнить действие.', true);
+  } finally {
+    busyAction = false;
+    el('startBtn').disabled = false;
+    el('stopBtn').disabled = false;
+    el('confirmYesBtn').disabled = false;
+  }
+}
+
+async function toggleChat(chatKey, patch) {
+  showNotice('chatNotice', '');
+  const qReq = lastQuery.trim();
+  try {
+    const data = await postAction('/api/chats/toggle', { chatKey, query: qReq, ...patch });
+    if (lastStatus && Array.isArray(data.chats) && qReq === lastQuery.trim()) {
+      lastRenderedQuery = qReq;
+      lastStatus.chats = data.chats;
+      lastStatus.totalEnabled = data.totalEnabled;
+      lastStatus.autoRule = data.autoRule;
+      renderStatus(lastStatus);
+    }
+  } catch (err) {
+    showNotice('chatNotice', err.message || 'Не удалось сохранить настройку чата.', true);
+  }
+}
+
+async function quickAddPhone(phone) {
+  showNotice('chatNotice', '');
+  const qReq = lastQuery.trim();
+  const targetLang = el('addLang').value || 'en';
+  try {
+    const data = await postAction('/api/chats/add', { phone, name: '', targetLang, query: qReq });
+    showNotice('chatNotice', 'Чат добавлен и включён для перевода.');
+    if (lastStatus && Array.isArray(data.chats) && qReq === lastQuery.trim()) {
+      lastRenderedQuery = qReq;
+      lastStatus.chats = data.chats;
+      lastStatus.totalEnabled = data.totalEnabled;
+      lastStatus.autoRule = data.autoRule;
+      renderStatus(lastStatus);
+    }
+  } catch (err) {
+    showNotice('chatNotice', err.message || 'Проверьте номер телефона.', true);
+  }
+}
+
+el('startBtn').addEventListener('click', () => runPairAction('/api/pair/start', ''));
+el('stopBtn').addEventListener('click', () => runPairAction('/api/pair/stop', 'Окно QR остановлено.'));
+el('refreshBtn').addEventListener('click', fetchStatus);
+el('retryBtn').addEventListener('click', fetchStatus);
+
+el('switchAskBtn').addEventListener('click', () => {
+  pendingConfirm = 'switch';
+  el('confirmText').textContent = 'Текущий номер будет отключён, после чего откроется новое окно QR на 3 минуты.';
+  el('confirmBox').classList.remove('hidden');
+});
+el('disconnectAskBtn').addEventListener('click', () => {
+  pendingConfirm = 'disconnect';
+  el('confirmText').textContent = 'Текущий номер будет отключён, служба перейдёт в тихий режим ожидания.';
+  el('confirmBox').classList.remove('hidden');
+});
+el('confirmNoBtn').addEventListener('click', () => {
+  pendingConfirm = null;
+  el('confirmBox').classList.add('hidden');
+});
+el('confirmYesBtn').addEventListener('click', () => {
+  if (pendingConfirm === 'switch') runPairAction('/api/pair/switch', 'Открыто окно QR для нового номера.');
+  if (pendingConfirm === 'disconnect') runPairAction('/api/pair/disconnect', 'Номер отключён.');
+});
+
+el('searchInput').addEventListener('input', (e) => {
+  lastQuery = e.target.value || '';
+  if (lastStatus) renderChats(lastStatus.chats || []);
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = setTimeout(fetchStatus, 180);
+});
+
+el('addForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  showNotice('chatNotice', '');
+  const phone = el('addPhone').value.trim();
+  const name = el('addName').value.trim();
+  const targetLang = el('addLang').value;
+  const qReq = lastQuery.trim();
+  try {
+    const data = await postAction('/api/chats/add', { phone, name, targetLang, query: qReq });
+    el('addPhone').value = '';
+    el('addName').value = '';
+    showNotice('chatNotice', 'Чат добавлен и включён для перевода.');
+    if (lastStatus && Array.isArray(data.chats) && qReq === lastQuery.trim()) {
+      lastRenderedQuery = qReq;
+      lastStatus.chats = data.chats;
+      lastStatus.totalEnabled = data.totalEnabled;
+      lastStatus.autoRule = data.autoRule;
+      renderStatus(lastStatus);
+    }
+  } catch (err) {
+    showNotice('chatNotice', err.message || 'Проверьте номер телефона.', true);
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) fetchStatus();
+  else schedulePoll();
+});
+
+setInterval(updateLiveTimers, 250);
+fetchStatus();
+</script>
+</body>
+</html>

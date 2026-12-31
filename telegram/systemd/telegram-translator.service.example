@@ -1,0 +1,15 @@
+[Unit]
+Description=Telegram AI Voice & Text Translator Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/sergd-ai-translators/telegram
+EnvironmentFile=/opt/sergd-ai-translators/telegram/.env
+ExecStart=/opt/sergd-ai-translators/telegram/.venv/bin/python translator_bot_server.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

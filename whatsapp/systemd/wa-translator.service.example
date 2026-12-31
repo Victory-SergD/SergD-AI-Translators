@@ -1,0 +1,15 @@
+[Unit]
+Description=WhatsApp AI Translator Bot (Baileys v7 + Autonomous QR Web UI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/sergd-ai-translators/whatsapp
+EnvironmentFile=/opt/sergd-ai-translators/whatsapp/.env
+ExecStart=/usr/bin/node translator.js
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
