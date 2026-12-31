@@ -1516,7 +1516,7 @@ async def safe_delete_message(message, force_delete=False):
             return False
     return False
 
-async def safe_edit_message(context, processing_msg, text, parse_mode='Markdown'):
+async def safe_edit_message(context, processing_msg, text, parse_mode=None):
     """Безопасно обновляет текст сообщения без удаления и повторной отправки"""
     if not processing_msg or not text:
         logger.warning("Не удалось обновить сообщение: отсутствуют обязательные параметры")
@@ -1579,48 +1579,49 @@ async def safe_edit_message(context, processing_msg, text, parse_mode='Markdown'
     return False
 
 def get_parse_mode_for_mode(mode: str):
-    """Возвращает правильный режим парсинга в зависимости от режима работы бота"""
- # В режимах саммаризации используем HTML-форматирование
+    """Return HTML for summary modes and plain text (None) by default."""
     if mode in [MODE_SUMMARIZE, MODE_BOTH]:
         return 'HTML'
- # В остальных режимах используем Markdown
-    return 'Markdown'
+    return None
 
-async def safe_send_message(message_obj, text: str, parse_mode: str = None, mode: str = MODE_TRANSLATE):
-    """Безопасно отправляет сообщение, разбивая его на части при необходимости"""
- # Проверка на None для предотвращения AttributeError
+async def safe_send_message(message_obj, text: str, parse_mode: str = None, mode: str = None):
+    """Safely send a message, splitting long texts via _split_message_parts."""
     if message_obj is None:
         logger.error(f"Ошибка: message_obj равен None. Невозможно отправить сообщение ({len(text or '')} симв.)")
         return None
-        
+    if parse_mode is None:
+        if mode in [MODE_SUMMARIZE, MODE_BOTH] or any(
+            tag in (text or '') for tag in ('<b>', '<i>', '<code>', '<pre>', '<a href=')
+        ):
+            parse_mode = 'HTML'
+
+    async def _send(body: str, pm):
+        if len(body) <= 4096:
+            return await message_obj.reply_text(body, parse_mode=pm)
+        parts = _split_message_parts(body, pm)
+        last_message = None
+        for part in parts:
+            last_message = await message_obj.reply_text(part, parse_mode=pm)
+        return last_message
+
     try:
- # Если parse_mode не указан явно, определяем его на основе режима
-        if parse_mode is None:
- # Проверяем наличие HTML-тегов в тексте
-            if any(tag in text for tag in ['<b>', '<i>', '<code>', '<pre>', '<a href=']):
-                parse_mode = 'HTML'
-            else:
-                parse_mode = get_parse_mode_for_mode(mode)
-        
         logger.debug(f"Отправка сообщения с parse_mode: {parse_mode}")
-            
-        if len(text) <= 4096:
-            return await message_obj.reply_text(text, parse_mode=parse_mode)
-        else:
- # Разбиваем сообщение на части и отправляем по очереди
-            parts = split_long_message(text)
-            last_message = None
-            for part in parts:
-                last_message = await message_obj.reply_text(part, parse_mode=parse_mode)
-            return last_message
+        return await _send(text, parse_mode)
+    except BadRequest as e:
+        err_low = str(e).lower()
+        if parse_mode is not None and any(m in err_low for m in _PARSE_ERR_MARKERS):
+            logger.warning(f"Сбой разметки {parse_mode} при отправке ({_tg_why(e)}) — отправляю без разметки")
+            plain_body = _strip_markup(text, parse_mode)
+            try:
+                return await _send(plain_body, None)
+            except Exception as inner_e:
+                logger.error(f"Не удалось отправить даже простое сообщение: {_tg_why(inner_e)}")
+                return None
+        logger.error(f"Ошибка при отправке сообщения: {_tg_why(e)}")
+        return None
     except Exception as e:
-        logger.error(f"Ошибка при отправке сообщения: {str(e)}", exc_info=True)
- # Если не удалось отправить сообщение с форматированием, пробуем без него
-        try:
-            return await message_obj.reply_text(text)
-        except Exception as inner_e:
-            logger.error(f"Не удалось отправить даже простое сообщение: {str(inner_e)}", exc_info=True)
-            return None
+        logger.error(f"Ошибка при отправке сообщения: {_tg_why(e)}")
+        return None
 
 async def generate_audio(text: str, lang: str) -> bytes:
     """Генерирует аудио используя gpt-4o-mini-tts с языковыми инструкциями"""
@@ -1676,53 +1677,53 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     username = update.effective_user.first_name if update.effective_user else "пользователь"
     start_text = (
         'Я голосовой переводчик и саммаризатор. Отправляйте мне голосовые сообщения, а я буду их переводить и/или создавать краткое резюме.\n\n'
-        '🔥 Основные возможности:\n'
+        '<b>🔥 Основные возможности:</b>\n'
         '• Перевод голосовых сообщений\n'
         '• Перевод текстовых сообщений (опционально, по флагу /text_on)\n'
-        '• Саммаризация длинных сообщений (>30 сек)\n'
+        '• Саммаризация длинных сообщений (&gt;30 сек)\n'
         '• Поддержка русского, английского, индонезийского и тайского языков\n'
         '• Быстрые команды для переключения режимов\n\n'
-        'Для подробной информации отправьте команду /help или >help \n'
-        'Для настройки бота используйте /settings или >settings'
+        'Для подробной информации отправьте команду /help или &gt;help\n'
+        'Для настройки бота используйте /settings или &gt;settings'
     )
     
- # Получаем актуальный объект сообщения и используем безопасную отправку
+    # Получаем актуальный объект сообщения и используем безопасную отправку
     message_obj = get_effective_message(update)
-    await safe_send_message(message_obj, start_text)
+    await safe_send_message(message_obj, start_text, parse_mode='HTML')
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /help"""
- # Получаем актуальный объект сообщения
+    # Получаем актуальный объект сообщения
     message_obj = get_effective_message(update)
     
- # Определяем тип чата для показа соответствующих команд
+    # Определяем тип чата для показа соответствующих команд
     chat_type = 'unknown'
     if message_obj and hasattr(message_obj, 'chat'):
         chat_type = message_obj.chat.type
     
- # Базовый текст справки
+    # Базовый текст справки
     help_text = (
-        'Как использовать бота:\n\n'
+        '<b>Как использовать бота:</b>\n\n'
         '1. Отправьте голосовое сообщение\n'
         '2. Бот определит язык\n'
         '3. Переведет и/или саммаризирует согласно настройкам\n'
         '4. Покажет результат\n\n'
-        'ℹ️ В групповых чатах используй команды через "/". В приватных также можно через ">" '
+        'ℹ️ В групповых чатах используй команды через "/". В приватных также можно через "&gt;" '
         '(короче, не нужно писать имя бота).\n\n'
-        'Поддерживаемые языки:\n'
+        '<b>Поддерживаемые языки:</b>\n'
         'Русский, Индонезийский, Английский, Тайский\n\n'
-        'Быстрые команды для языков:\n'
+        '<b>Быстрые команды для языков:</b>\n'
         '/settings_langs_ru_en - Русский и Английский\n'
         '/settings_langs_ru_id - Русский и Индонезийский\n'
         '/settings_langs_en_id - Английский и Индонезийский\n'
         '/settings_langs_ru_th - Русский и Тайский\n'
         '/settings_langs_en_th - Английский и Тайский\n'
         '/settings_langs_id_th - Индонезийский и Тайский\n\n'
-        'Быстрые команды для режимов:\n'
+        '<b>Быстрые команды для режимов:</b>\n'
         '/settings_mode_translate - только перевод\n'
         '/settings_mode_summarize - только саммаризация\n'
         '/settings_mode_both - и перевод, и саммаризация\n\n'
-        'Дополнительные настройки:\n'
+        '<b>Дополнительные настройки:</b>\n'
         '/settings - общие настройки бота\n'
         '/tts_on - включить генерацию аудио\n'
         '/tts_off - выключить генерацию аудио\n'
@@ -1731,41 +1732,41 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         '/text_off - выключить перевод текстовых сообщений\n'
         '/text on/off - традиционное управление переводом текста\n'
         '/balance - проверить баланс OpenAI API (только для владельца)\n\n'
-        'Обработка голосовых сообщений:\n'
+        '<b>Обработка голосовых сообщений:</b>\n'
         '- Короткие (менее 30 сек): только перевод в режиме "summarize"\n'
         '- Длинные (более 30 сек): автоматически добавляется саммаризация\n\n'
-        'Обработка текстовых сообщений:\n'
+        '<b>Обработка текстовых сообщений:</b>\n'
         '- По умолчанию выключена. Включается флагом /text_on per-чат.\n'
         '- Когда включена — переводит на все enabled_languages кроме источника.\n\n'
-        'Настройки:\n'
+        '<b>Настройки:</b>\n'
         '/settings - все настройки бота для текущего чата\n'
         '/languages - настройка языков перевода\n'
         '/tts - включение/выключение озвучки\n'
         '/text - включение/выключение перевода текста'
     )
     
- # Добавляем информацию о командах с префиксом ">" для приватных чатов
+    # Добавляем информацию о командах с префиксом ">" для приватных чатов
     if chat_type == ChatType.PRIVATE:
         alternative_help = (
             '\n\n<b>Специальные команды для приватных чатов:</b>\n'
-            'В приватных чатах можно использовать команды с префиксом ">" вместо "/"\n\n'
+            'В приватных чатах можно использовать команды с префиксом "&gt;" вместо "/"\n\n'
             '<b>Сокращённые команды языков:</b>\n'
-            '>ru_en - Русский и Английский\n'
-            '>ru_id - Русский и Индонезийский\n'
-            '>en_id - Английский и Индонезийский\n\n'
+            '&gt;ru_en - Русский и Английский\n'
+            '&gt;ru_id - Русский и Индонезийский\n'
+            '&gt;en_id - Английский и Индонезийский\n\n'
             '<b>Сокращённые команды режимов:</b>\n'
-            '>translate - только перевод\n'
-            '>summarize - только саммаризация\n'
-            '>both - и перевод, и саммаризация\n\n'
+            '&gt;translate - только перевод\n'
+            '&gt;summarize - только саммаризация\n'
+            '&gt;both - и перевод, и саммаризация\n\n'
             '<b>Перевод текстовых сообщений:</b>\n'
-            '>text_on - включить перевод текста\n'
-            '>text_off - выключить перевод текста\n\n'
-            'Также работают все обычные команды с префиксом ">":\n'
-            '>help, >settings, >languages, >tts, >text и т.д.'
+            '&gt;text_on - включить перевод текста\n'
+            '&gt;text_off - выключить перевод текста\n\n'
+            'Также работают все обычные команды с префиксом "&gt;":\n'
+            '&gt;help, &gt;settings, &gt;languages, &gt;tts, &gt;text и т.д.'
         )
         help_text += alternative_help
     
-    await safe_send_message(message_obj, help_text)
+    await safe_send_message(message_obj, help_text, parse_mode='HTML')
 
 async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /settings для настройки бота в чате"""
@@ -1843,8 +1844,8 @@ async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/stats - получить статистику использования бота\n\n"
 
         "🔄 <b>Текущие настройки</b>:\n"
-        f"- Языки: {', '.join(chat_settings['enabled_languages'])}\n"
-        f"- Режим: {chat_settings['mode']}\n"
+        f"- Языки: {html.escape(', '.join(str(x) for x in chat_settings['enabled_languages']))}\n"
+        f"- Режим: {html.escape(str(chat_settings['mode']))}\n"
         f"- Генерация аудио: {'✅ Включена' if chat_settings['tts_enabled'] else '❌ Выключена'}\n"
         f"- Перевод текста: {'✅ Включён' if chat_settings.get('text_translate', False) else '❌ Выключен'}"
     )
@@ -2411,59 +2412,59 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
  # Формируем сообщение со статистикой
     stats_message = generate_stats_message(stats)
     
-    await message_obj.reply_text(stats_message, parse_mode='Markdown')
+    await safe_send_message(message_obj, stats_message, parse_mode='HTML')
 
 def generate_stats_message(stats):
     """Генерирует сообщение со статистикой использования бота"""
- # Общее количество использований
+    # Общее количество использований
     total_uses = sum(user_data.get("usage_count", 0) for user_data in stats.get("users", {}).values())
     
- # Количество пользователей
+    # Количество пользователей
     total_users = len(stats.get("users", {}))
     
- # Количество чатов
+    # Количество чатов
     total_chats = len(stats.get("chats", {}))
     
- # Топ пользователей
+    # Топ пользователей
     top_users = sorted(
         [(user_id, data.get("name", "Unknown"), data.get("usage_count", 0)) for user_id, data in stats.get("users", {}).items()],
         key=lambda x: x[2],
         reverse=True
     )[:5]  # Топ 5 пользователей
     
- # Топ чатов
+    # Топ чатов
     top_chats = sorted(
         [(chat_id, data.get("name", "Unknown"), data.get("usage_count", 0)) for chat_id, data in stats.get("chats", {}).items()],
         key=lambda x: x[2],
         reverse=True
     )[:5]  # Топ 5 чатов
     
- # Статистика по дням
+    # Статистика по дням
     daily_stats = stats.get("daily_usage", {})
     recent_days = sorted(list(daily_stats.keys()), reverse=True)[:7]  # Последние 7 дней
     
- # Формируем сообщение
+    # Формируем сообщение (HTML с экранированием пользовательских имён)
     message = (
-        "📊 **Общая статистика**\n"
+        "📊 <b>Общая статистика</b>\n"
         f"- Всего использований: {total_uses}\n"
         f"- Всего пользователей: {total_users}\n"
         f"- Всего чатов: {total_chats}\n\n"
         
-        "👤 **Топ пользователей**\n"
+        "👤 <b>Топ пользователей</b>\n"
     )
     
     for i, (user_id, name, count) in enumerate(top_users):
-        message += f"{i+1}. {name}: {count} использований\n"
+        message += f"{i+1}. {html.escape(str(name))}: {count} использований\n"
     
-    message += "\n💬 **Топ чатов**\n"
+    message += "\n💬 <b>Топ чатов</b>\n"
     
     for i, (chat_id, name, count) in enumerate(top_chats):
-        message += f"{i+1}. {name}: {count} использований\n"
+        message += f"{i+1}. {html.escape(str(name))}: {count} использований\n"
     
-    message += "\n📅 **Статистика по дням**\n"
+    message += "\n📅 <b>Статистика по дням</b>\n"
     
     for day in recent_days:
-        message += f"- {day}: {daily_stats.get(day, 0)} использований\n"
+        message += f"- {html.escape(str(day))}: {daily_stats.get(day, 0)} использований\n"
     
     return message
 
@@ -2473,29 +2474,40 @@ async def send_daily_stats(context: ContextTypes.DEFAULT_TYPE):
         stats = load_usage_stats()
         message = generate_stats_message(stats)
         
- # Поиск ID чата владельца
+        # Поиск ID чата владельца
         owner_chat = None
         for chat_id, chat_data in stats.get("chats", {}).items():
- # Предполагаем, что у владельца есть личный чат с ботом
+            # Предполагаем, что у владельца есть личный чат с ботом
             if not chat_id.startswith("-"):  # Не групповой чат
                 try:
                     chat = await context.bot.get_chat(int(chat_id))
-                    if chat.type == ChatType.PRIVATE and ((OWNER_USERNAME and chat.username and chat.username.lower() == OWNER_USERNAME.lower()) or (OWNER_ID and str(chat.id) == str(OWNER_ID))):
+                    is_owner_username = bool(OWNER_USERNAME and chat.username and chat.username.lower() == OWNER_USERNAME.lower())
+                    is_owner_id = bool(OWNER_ID and str(chat.id) == str(OWNER_ID))
+                    if chat.type == ChatType.PRIVATE and (is_owner_username or is_owner_id):
                         owner_chat = chat.id
                         break
                 except Exception as e:
-                    logger.error(f"Ошибка при получении информации о чате: {str(e)}", exc_info=True)
+                    logger.error(f"Ошибка при получении информации о чате: {_tg_why(e)}")
         
         if owner_chat:
-            await context.bot.send_message(
-                chat_id=owner_chat,
-                text=f"📊 **Ежедневная статистика использования бота**\n\n{message}",
-                parse_mode='Markdown'
-            )
+            daily_text = f"📊 <b>Ежедневная статистика использования бота</b>\n\n{message}"
+            try:
+                await context.bot.send_message(
+                    chat_id=owner_chat,
+                    text=daily_text,
+                    parse_mode='HTML'
+                )
+            except BadRequest as e:
+                err_low = str(e).lower()
+                if any(m in err_low for m in _PARSE_ERR_MARKERS):
+                    logger.warning(f"Сбой разметки HTML в ежедневной статистике ({_tg_why(e)}) — отправляю без разметки")
+                    await context.bot.send_message(chat_id=owner_chat, text=_strip_markup(daily_text, 'HTML'))
+                else:
+                    raise
         else:
             logger.error("Не удалось найти чат владельца для отправки статистики")
     except Exception as e:
-        logger.error(f"Ошибка при отправке ежедневной статистики: {str(e)}", exc_info=True)
+        logger.error(f"Ошибка при отправке ежедневной статистики: {_tg_why(e)}")
 
 async def handle_alternative_commands(update: Update, context: ContextTypes.DEFAULT_TYPE, message_text: str, is_business: bool = False) -> bool:
     """Обработчик альтернативных команд с префиксом ">"""
