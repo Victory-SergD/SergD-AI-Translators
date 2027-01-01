@@ -525,10 +525,122 @@ function makeChatKey(canonicalJid) {
   return 'k_' + crypto.createHash('sha256').update(String(canonicalJid)).digest('hex').slice(0, 16);
 }
 
+const LANG_ALIASES = {
+  en: ['en', 'eng', 'english', 'англ', 'английский', 'английском', 'английского', 'инглиш'],
+  id: ['id', 'ind', 'indo', 'indonesian', 'bahasa', 'индо', 'индонез', 'индонезийский', 'индонезийском', 'бахаса'],
+  th: ['th', 'thai', 'тай', 'тайский', 'тайском'],
+  zh: ['zh', 'cn', 'china', 'chinese', 'китай', 'китайский', 'китайском'],
+  de: ['de', 'ger', 'german', 'deutsch', 'нем', 'немецкий', 'немецком'],
+  fr: ['fr', 'fre', 'french', 'франц', 'французский', 'французском'],
+  es: ['es', 'spa', 'spanish', 'espanol', 'español', 'исп', 'испанский', 'испанском'],
+  tr: ['tr', 'tur', 'turkish', 'тур', 'турецкий', 'турецком'],
+  vi: ['vi', 'vie', 'viet', 'vietnamese', 'вьет', 'вьетнамский', 'вьетнамском'],
+  ar: ['ar', 'ara', 'arabic', 'араб', 'арабский', 'арабском'],
+  ja: ['ja', 'jp', 'jpn', 'japanese', 'япон', 'японский', 'японском'],
+  ko: ['ko', 'kr', 'kor', 'korean', 'корей', 'корейский', 'корейском'],
+  pt: ['pt', 'por', 'portuguese', 'порт', 'португальский', 'португальском'],
+  hi: ['hi', 'hin', 'hindi', 'хинди'],
+  ms: ['ms', 'may', 'malay', 'малай', 'малайский', 'малайском'],
+  mn: ['mn', 'mon', 'mongolian', 'монг', 'монгольский', 'монгольском'],
+};
+const LANG_ALIAS_TO_CODE = new Map();
+for (const [code, aliases] of Object.entries(LANG_ALIASES)) {
+  for (const alias of aliases) LANG_ALIAS_TO_CODE.set(alias, code);
+}
+
+function resolveLangInput(raw) {
+  const rawTrimmed = cleanCmdText(raw);
+  if (!rawTrimmed) return 'en';
+  const cleaned = rawTrimmed.replace(/[*_"'`.,!?()]+/g, ' ').trim();
+  if (!cleaned) return null;
+  const resolveToken = (tok) => {
+    if (!tok) return null;
+    if (LANG_ALIAS_TO_CODE.has(tok)) {
+      const mapped = LANG_ALIAS_TO_CODE.get(tok);
+      return ALLOWED_LANGS.has(mapped) ? mapped : null;
+    }
+    return ALLOWED_LANGS.has(tok) ? tok : null;
+  };
+  if (/[-_/→]/.test(cleaned)) {
+    const parts = cleaned.split(/[-_/→]+/).map((p) => p.trim()).filter(Boolean);
+    if (parts.length !== 2) return null;
+    return resolveToken(parts[1]) || resolveToken(parts[0]);
+  }
+  if (/\s/.test(cleaned)) return null;
+  return resolveToken(cleaned);
+}
+
 function normalizeLang(lang) {
-  const c = String(lang || 'en').trim().toLowerCase();
-  if (c === 'china') return 'zh';
-  return ALLOWED_LANGS.has(c) ? c : 'en';
+  return resolveLangInput(lang) || 'en';
+}
+
+function normalizeCmdCandidate(raw) {
+  let s = cleanCmdText(raw);
+  s = s.replace(/^\*([a-zа-яё]+)\*(?=\s|$)/iu, '*$1');
+  if (s.startsWith('*') && /\s/.test(s) && s.endsWith('*')) {
+    s = s.slice(0, -1).trim();
+  }
+  return s;
+}
+
+function parseCommand(raw) {
+  const cmd = normalizeCmdCandidate(raw);
+  if (!cmd) return null;
+  const isHash = cmd.startsWith('#');
+  const isAlt = cmd.startsWith('*') || cmd.startsWith('/');
+  if (!isHash && !isAlt) return null;
+
+  const body = cmd.slice(1);
+  if (/^(?:stop|стоп)$/u.test(body)) return { type: 'stop' };
+  if (/^(?:status|статус)$/u.test(body)) return { type: 'status' };
+  const ttsMatch = /^tts\s+(on|off|вкл|выкл)$/u.exec(body);
+  if (ttsMatch) return { type: 'tts', enable: ttsMatch[1] === 'on' || ttsMatch[1] === 'вкл' };
+
+  const trMatch = /^(translate|tr|перевод|переводчик)(?:\s+(.+))?$/u.exec(body);
+  if (trMatch) {
+    const kw = trMatch[1];
+    const arg = trMatch[2];
+    if (!arg) {
+      if (isHash || kw === 'translate' || kw === 'tr') return { type: 'translate', lang: 'en' };
+      return null;
+    }
+    const lang = resolveLangInput(arg);
+    if (lang) return { type: 'translate', lang };
+    return isHash ? { type: 'translate_unknown' } : null;
+  }
+
+  return isHash ? { type: 'unknown_hash' } : null;
+}
+
+function isCommandText(raw) {
+  return Boolean(parseCommand(raw));
+}
+
+function sanitizeLogFragment(val) {
+  return String(val || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[^\s@]+@(?:s\.whatsapp\.net|lid|g\.us|c\.us|broadcast|newsletter)/gi, '<jid>')
+    .replace(/\+?\d[\d\s()-]{6,}\d/g, '•••')
+    .replace(/\b[A-Za-z0-9+/=_-]{20,}\b/g, '<tok>')
+    .replace(/\d{5,}/g, '•••')
+    .replace(/error/gi, 'err')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function makeSafeBaileysLogger() {
+  return pino({ level: 'warn' }, {
+    write(chunk) {
+      try {
+        const obj = JSON.parse(String(chunk || ''));
+        const msg = sanitizeLogFragment(obj.msg || obj.message || '');
+        const rawTag = obj.reasonNode && typeof obj.reasonNode.tag === 'string' ? obj.reasonNode.tag : '';
+        const tag = /^[a-z0-9_-]{1,32}$/i.test(rawTag) ? ` tag=${rawTag}` : '';
+        const safe = (msg + tag).slice(0, 140);
+        if (safe) console.log(`${ts()} WARN [baileys] ${safe}`);
+      } catch (_) {}
+    },
+  });
 }
 
 function langCodeFromLlm(code) {
@@ -1311,16 +1423,19 @@ function createMessageEngine({
   async function handleCommand(sock, msg, body, resolvedAlt = '') {
     const chatId = msg.key.remoteJid;
     const altChatId = store.sanitizePeerAlt(chatId, resolvedAlt || msg.key.remoteJidAlt || msg.key.participantAlt || msg.key.senderPn || '', Boolean(msg?.key?.fromMe));
-    const cmd = cleanCmdText(body);
+    const parsed = parseCommand(body);
+    if (!parsed) return false;
 
-    const trMatch = /^#(?:translate|tr)(?:\s+([a-z_-]+))?$/.exec(cmd);
-    if (trMatch) {
-      let rawLang = trMatch[1] || 'en';
-      if (rawLang.includes('-') || rawLang.includes('_')) {
-        const parts = rawLang.split(/[-_]+/).filter(Boolean);
-        rawLang = parts[parts.length - 1] || 'en';
-      }
-      const lang = normalizeLang(rawLang);
+    if (parsed.type === 'translate_unknown') {
+      await sendBotMessage(sock, chatId, {
+        text: '⚠️ Не удалось распознать язык. Примеры: #translate en (или *translate английский), #translate id (индонезийский), #translate th (тайский), #translate zh (китайский)',
+      }, { quoted: msg });
+      log(`${ts()} INFO [cmd] Неизвестный язык в команде (${displayMask(chatId)})`);
+      return true;
+    }
+
+    if (parsed.type === 'translate') {
+      const lang = parsed.lang;
       const patch = { enabled: true, targetLang: lang, tts: false, manualOff: false };
       if (isPersonalJid(chatId) && store.isOwn(chatId)) patch.allowSelf = true;
       store.upsertSetting(chatId, altChatId, patch);
@@ -1331,26 +1446,22 @@ function createMessageEngine({
       return true;
     }
 
-    if (cmd === '#stop') {
+    if (parsed.type === 'stop') {
       store.upsertSetting(chatId, altChatId, { enabled: false, manualOff: true });
       await sendBotMessage(sock, chatId, { text: '🔴 Translator OFF' }, { quoted: msg });
       log(`[-] Переводчик ВЫКЛ (${displayMask(chatId)})`);
       return true;
     }
 
-    if (cmd === '#tts on') {
-      store.upsertSetting(chatId, altChatId, { tts: true });
-      await sendBotMessage(sock, chatId, { text: '🔊 TTS ON — переводы будут озвучиваться' }, { quoted: msg });
+    if (parsed.type === 'tts') {
+      store.upsertSetting(chatId, altChatId, { tts: parsed.enable });
+      await sendBotMessage(sock, chatId, {
+        text: parsed.enable ? '🔊 TTS ON — переводы будут озвучиваться' : '🔇 TTS OFF',
+      }, { quoted: msg });
       return true;
     }
 
-    if (cmd === '#tts off') {
-      store.upsertSetting(chatId, altChatId, { tts: false });
-      await sendBotMessage(sock, chatId, { text: '🔇 TTS OFF' }, { quoted: msg });
-      return true;
-    }
-
-    if (cmd === '#status') {
+    if (parsed.type === 'status') {
       const { settings: s } = store.getSettings(chatId, altChatId);
       if (s && s.enabled) {
         await sendBotMessage(sock, chatId, {
@@ -1362,6 +1473,10 @@ function createMessageEngine({
         }, { quoted: msg });
       }
       return true;
+    }
+
+    if (parsed.type === 'unknown_hash') {
+      log(`${ts()} INFO [cmd] Неизвестная #-команда (${displayMask(chatId)})`);
     }
     return false;
   }
@@ -1493,7 +1608,7 @@ function createMessageEngine({
   function scheduleMessage(sock, msg, initialAlt, text) {
     const chatId = msg.key.remoteJid;
     const dispatch = (altChatId) => {
-      if (text && cleanCmdText(text).startsWith('#') && msg.key.fromMe) {
+      if (text && isCommandText(text) && msg.key.fromMe) {
         const resolved = store.resolveAliases(chatId, altChatId);
         return enqueue(`${resolved.canonical}:cmd`, () => handleCommand(sock, msg, text, altChatId));
       }
@@ -1567,7 +1682,15 @@ function createMessageEngine({
         });
       }
 
+      const msgId = msg.key.id;
       const content = unwrapMessage(msg.message);
+      const msgTs = extractMsgTimestampSec(msg);
+      const isOld = (cutoffSec > 0 && msgTs > 0 && msgTs < cutoffSec) || (type === 'append' && (!cutoffSec || msgTs < cutoffSec));
+      if (!isOld && (!msgId || (!botMessageIds.has(msgId) && !processedMsgIds.has(msgId)))) {
+        const contentKeys = content ? Object.keys(content).filter((k) => k !== 'messageContextInfo') : [];
+        const kind = contentKeys[0] || (msg?.messageStubType ? `stub:${msg.messageStubType}` : 'empty');
+        log(`${ts()} INFO [rx] type=${type} chat=${displayMask(chatId)} fromMe=${Boolean(msg?.key?.fromMe)} kind=${kind} ts=${msgTs}`);
+      }
       if (!content) {
         if (msg?.messageStubType === 2) {
           log(`${ts()} WARN [decrypt] Пакет CIPHERTEXT (${displayMask(chatId)}, fromMe=${Boolean(msg?.key?.fromMe)}) — жду повтор от телефона`);
@@ -1575,12 +1698,8 @@ function createMessageEngine({
         continue;
       }
 
-      const msgId = msg.key.id;
       if (!msgId || botMessageIds.has(msgId) || processedMsgIds.has(msgId)) continue;
-
-      const msgTs = extractMsgTimestampSec(msg);
-      if (cutoffSec > 0 && msgTs > 0 && msgTs < cutoffSec) continue;
-      if (type === 'append' && (!cutoffSec || msgTs < cutoffSec)) continue;
+      if (isOld) continue;
 
       processedMsgIds.add(msgId);
       if (msg.message) cacheMessage(msgId, msg.message);
@@ -1828,7 +1947,7 @@ function startService() {
     console.log(`${ts()} WARN ASSEMBLYAI_KEY не задан в .env — резервное распознавание речи (AssemblyAI) отключено`);
   }
 
-  console.log('=== SergD WhatsApp AI Translator (Baileys v2.5, autonomous QR + tg-format + reasoning_effort) ===');
+  console.log('=== SergD WhatsApp AI Translator (Baileys v2.6, autonomous QR + tg-format + reasoning_effort) ===');
   console.log(`${ts()} INFO [gpt] Основная: ${TRANSLATE_MODEL} (effort=${LLM_REASONING_EFFORT || 'default'}), запасная: ${TRANSLATE_FALLBACK_MODEL || 'none'} (effort=${LLM_FALLBACK_REASONING_EFFORT || 'default'})`);
   const store = new ChatStore();
   store.load();
@@ -1892,7 +2011,7 @@ function startService() {
         version,
         auth: state,
         qrTimeout,
-        logger: pino({ level: 'silent' }),
+        logger: makeSafeBaileysLogger(),
         browser: ['Translator', 'Chrome', '1.0.0'],
         markOnlineOnConnect: false,
         syncFullHistory: false,
@@ -2010,6 +2129,10 @@ module.exports = {
   isGroupJid,
   isSupportedChatJid,
   detectLanguage,
+  resolveLangInput,
+  parseCommand,
+  isCommandText,
+  sanitizeLogFragment,
   normalizeLang,
   langCodeFromLlm,
   unwrapMessage,

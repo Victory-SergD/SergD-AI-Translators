@@ -523,7 +523,13 @@ class PairingController {
           return;
         }
         const forceFast = this.badSessionStreak === 1 && this.reconnectAttempt === 0;
-        this.log(`${this._ts()} WARN [pairing] Сброс потока (код 500, попытка ${this.badSessionStreak}/${this.badSessionMaxStreak}) — переподключаю без сброса сессии`);
+        const msgStr = String(lastDisconnect?.error?.message || '').trim();
+        let streamReason = '';
+        const sm = /^Stream Errored \(([a-z0-9_ -]{1,24})\)$/i.exec(msgStr);
+        if (sm) streamReason = `, stream=${sm[1].replace(/\s+/g, '_')}`;
+        else if (/^Connection Failure$/i.test(msgStr)) streamReason = ', connection_failure';
+        else if (/^Timed Out$/i.test(msgStr)) streamReason = ', timeout';
+        this.log(`${this._ts()} WARN [pairing] Сброс потока (код 500, попытка ${this.badSessionStreak}/${this.badSessionMaxStreak}${streamReason}) — переподключаю без сброса сессии`);
         this._transition('LOST');
         this._scheduleReconnect(code, { forceFast });
         return;

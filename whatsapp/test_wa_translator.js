@@ -15,6 +15,9 @@ const {
   matchesAutoContact,
   isGroupJid,
   detectLanguage,
+  resolveLangInput,
+  isCommandText,
+  sanitizeLogFragment,
   unwrapMessage,
   extractText,
   ChatStore,
@@ -985,4 +988,39 @@ test('v2.5 reasoning_effort + 503 backoff & fallback', async () => {
     { model: 'gpt-6-luna', effort: undefined },
     { model: 'gpt-6-luna', effort: undefined },
   ]);
+});
+
+test('v2.6 commands: *translate английский, *translate english, /tr индонезийский, *translate* th, unknown lang hint, and *bold* non-command safety', async () => {
+  assert.equal(resolveLangInput('английский'), 'en');
+  assert.equal(resolveLangInput('english'), 'en');
+  assert.equal(resolveLangInput('индонезийский'), 'id');
+  assert.equal(resolveLangInput('indonesian'), 'id');
+  assert.equal(resolveLangInput('тайский'), 'th');
+  assert.equal(resolveLangInput('китайский'), 'zh');
+  assert.equal(resolveLangInput('русский-английский'), 'en');
+  assert.equal(resolveLangInput('zh-tw'), 'zh');
+  assert.equal(resolveLangInput('en-us'), 'en');
+  assert.equal(resolveLangInput('---'), null);
+  assert.equal(resolveLangInput('марсианский'), null);
+
+  assert.equal(isCommandText('*Привет!* Как дела?'), false);
+  assert.equal(isCommandText('*Важно:* встреча завтра в 10 утра'), false);
+  assert.equal(isCommandText('*Stop* talking'), false);
+  assert.equal(isCommandText('*Status* update'), false);
+  assert.equal(isCommandText('*Перевод* отправил'), false);
+  assert.equal(isCommandText('*Перевод*'), false);
+  assert.equal(isCommandText('*translate* this sentence please'), false);
+  assert.equal(isCommandText('*translate английский'), true);
+  assert.equal(isCommandText('*translate* тайский'), true);
+  assert.equal(isCommandText('*translate китайский*'), true);
+  assert.equal(isCommandText('/tr indonesian'), true);
+  assert.equal(isCommandText('*stop'), true);
+  assert.equal(isCommandText('*status*'), true);
+  assert.equal(isCommandText('#translate марсианский'), true);
+
+  const sanitized = sanitizeLogFragment('TypeError 628123456789@s.whatsapp.net +62 812-3456-7890 ABCDEFGHIJKLMNOPQRSTUVWX1234\nFOO_ERROR');
+  assert.ok(!sanitized.includes('628123456789'));
+  assert.ok(!sanitized.includes('ABCDEFGHIJ'));
+  assert.ok(!/error/i.test(sanitized));
+  assert.ok(!sanitized.includes('\n'));
 });
