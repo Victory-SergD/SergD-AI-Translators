@@ -228,11 +228,16 @@ async function chatCreateWithFallback(params) {
 }
 
 function detectLanguage(text) {
-  if (!text) return 'en';
-  const cyrillic = [...text].filter((c) => c >= 'Ѐ' && c <= 'ӿ').length;
-  const total = text.replace(/\s/g, '').length;
-  if (total === 0) return 'en';
-  if (cyrillic / total > 0.3) return 'ru';
+  if (!text) return 'none';
+  const cleaned = String(text)
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]+`/g, ' ')
+    .replace(/(?:https?|tg):\/\/\S+/gi, ' ');
+  const letters = (cleaned.match(/\p{L}/gu) || []).length;
+  if (letters === 0) return 'none';
+  const cyrillic = (cleaned.match(/[\u0400-\u04ff]/g) || []).length;
+  if (cyrillic >= 2 && cyrillic / letters >= 0.25) return 'ru';
+  if (cyrillic >= 1 && cyrillic === letters) return 'ru';
   return 'unknown';
 }
 
@@ -339,7 +344,7 @@ async function transcribeAudio(filePath, seconds = 0) {
   }
 }
 
-async function translateText(text, sourceLang, targetLang) {
+async function translateText(text, sourceLang, targetLang, opts = {}) {
   const langNames = {
     ru: 'Russian', en: 'English', id: 'Indonesian', th: 'Thai',
     zh: 'Chinese', china: 'Chinese', ja: 'Japanese', ko: 'Korean', fr: 'French',
@@ -355,8 +360,8 @@ async function translateText(text, sourceLang, targetLang) {
       log: (m) => console.log(`${ts()} INFO ${m}`),
     });
     const systemPrompt = (autoDetect
-      ? `You are a professional translator. Detect the language of the input and translate it to ${tgtName}. Return JSON: {"detected_language": "ISO code (ru/en/id/th/de/etc)", "translation": "translated text"}. No explanations.`
-      : `You are a professional translator. Translate from ${langNames[sourceLang] || sourceLang} to ${tgtName}. Return JSON: {"detected_language": "${sourceLang}", "translation": "translated text"}. No explanations.`)
+      ? `You are a bilingual translator and mobile message editor. Detect the language of the input, translate it to ${tgtName}, and structure the translation strictly according to the tg-format rules below while preserving 100% of facts, numbers, dates, names, and intent. Return JSON: {"detected_language": "ISO code (ru/en/id/th/de/etc)", "translation": "formatted translated text"}. No explanations.`
+      : `You are a bilingual translator and mobile message editor. Translate from ${langNames[sourceLang] || sourceLang} to ${tgtName}, and structure the translation strictly according to the tg-format rules below while preserving 100% of facts, numbers, dates, names, and intent. Return JSON: {"detected_language": "${sourceLang}", "translation": "formatted translated text"}. No explanations.`)
       + `\n\n${formatRules}`;
 
     const response = await chatCreateWithFallback({
@@ -384,6 +389,10 @@ async function translateText(text, sourceLang, targetLang) {
     const rawTranslation = typeof parsed.translation === 'string' ? parsed.translation.trim() : '';
     const translation = tgFormat.renderWhatsApp(rawTranslation);
     if (!translation) throw new Error('в ответе модели нет перевода');
+    const blocks = translation.split(/\n\s*\n/).filter(Boolean).length;
+    const hasBold = /\*[^*\n]+\*/.test(translation);
+    const hasList = /(?:^|\n)(?:\d+\.\s+|-\s+)/.test(translation);
+    console.log(`${ts()} INFO [tg-format] ${opts.tag || 'tr'} in=${text.length} out=${translation.length} blocks=${blocks} bold=${hasBold ? 1 : 0} list=${hasList ? 1 : 0}`);
     return {
       text: translation,
       detectedLang: String(parsed.detected_language || sourceLang || 'unknown').toLowerCase(),
@@ -419,11 +428,19 @@ function digitsOnly(jid) {
   return jid.replace(/@.*$/, '').replace(/:\d+$/, '').replace(/\D/g, '');
 }
 
+function isGroupJid(jid) {
+  return typeof jid === 'string' && jid.endsWith('@g.us') && Boolean(digitsOnly(jid));
+}
+
 function isPersonalJid(jid) {
   if (!jid || typeof jid !== 'string') return false;
   if (jid === 'status@broadcast') return false;
   if (jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return false;
   return Boolean(digitsOnly(jid));
+}
+
+function isSupportedChatJid(jid) {
+  return isPersonalJid(jid) || isGroupJid(jid);
 }
 
 function matchesAutoContact(name, patterns = AUTO_TRANSLATE_CONTACTS) {
@@ -507,6 +524,10 @@ function extractMsgTimestampSec(msg) {
 
 function displayMask(jid) {
   if (!jid) return '—';
+  if (isGroupJid(jid)) {
+    const d = digitsOnly(jid);
+    return `Группа ••${d.slice(-4) || '0000'}`;
+  }
   if (jid.endsWith('@lid')) {
     const d = digitsOnly(jid);
     return `ID ••${d.slice(-4) || '0000'}`;
@@ -539,10 +560,31 @@ class ChatStore {
     this.authDir = authDir;
     this.chatSettings = {};
     this.contacts = { lidToPhone: {}, phoneToLid: {}, names: {} };
+    this.phoneToLids = new Map();
     this.keyToJid = new Map();
     this.contactsDirty = false;
     this.contactsSaveTimer = null;
     this.ownDigits = new Set();
+  }
+
+  _indexLidPhone(lid, phone) {
+    if (!lid || !phone) return;
+    let set = this.phoneToLids.get(phone);
+    if (!set) {
+      set = new Set();
+      this.phoneToLids.set(phone, set);
+    }
+    set.add(lid);
+  }
+
+  _rebuildPhoneToLids() {
+    this.phoneToLids.clear();
+    for (const [lid, phone] of Object.entries(this.contacts.lidToPhone)) {
+      if (lid && phone) this._indexLidPhone(lid, phone);
+    }
+    for (const [phone, lid] of Object.entries(this.contacts.phoneToLid)) {
+      if (lid && phone) this._indexLidPhone(lid, phone);
+    }
   }
 
   importAuthLidMappings(authDir = this.authDir) {
@@ -603,6 +645,7 @@ class ChatStore {
         this.contacts = { lidToPhone: {}, phoneToLid: {}, names: {} };
       }
     }
+    this._rebuildPhoneToLids();
     this.importAuthLidMappings(this.authDir);
     this._rebuildKeyIndex();
   }
@@ -613,11 +656,53 @@ class ChatStore {
     const d2 = digitsOnly(lid);
     if (d1) this.ownDigits.add(d1);
     if (d2) this.ownDigits.add(d2);
+
+    let removed = 0;
+    for (const k of Object.keys(this.chatSettings)) {
+      if (isPersonalJid(k) && this.isOwn(k) && !this.chatSettings[k]?.allowSelf) {
+        delete this.chatSettings[k];
+        removed++;
+      }
+    }
+    if (removed > 0) {
+      this.saveSettings();
+      this.log(`${ts()} INFO [store] Очищено ${removed} ошибочных self-записей из translator_settings.json`);
+    }
+
+    if (this.ownDigits.size > 0) {
+      let cleanedLinks = 0;
+      for (const [lidKey, phoneVal] of Object.entries(this.contacts.lidToPhone)) {
+        if (this.ownDigits.has(lidKey) !== this.ownDigits.has(phoneVal)) {
+          delete this.contacts.lidToPhone[lidKey];
+          cleanedLinks++;
+        }
+      }
+      for (const [phoneKey, lidVal] of Object.entries(this.contacts.phoneToLid)) {
+        if (this.ownDigits.has(phoneKey) !== this.ownDigits.has(lidVal)) {
+          delete this.contacts.phoneToLid[phoneKey];
+          cleanedLinks++;
+        }
+      }
+      if (cleanedLinks > 0) {
+        this._rebuildPhoneToLids();
+        this.scheduleSaveContacts();
+        this.log(`${ts()} INFO [store] Очищено ${cleanedLinks} отравленных self-связок из contacts_cache.json`);
+      }
+    }
   }
 
   isOwn(jid) {
     const d = digitsOnly(jid);
     return Boolean(d && this.ownDigits.has(d));
+  }
+
+  sanitizePeerAlt(chatId, altChatId, fromMe = false) {
+    if (!altChatId || typeof altChatId !== 'string') return '';
+    // Baileys v7 decode-wa-message.js:174 fills remoteJidAlt from senderAlt on fromMe messages (own phone!).
+    if (fromMe) return '';
+    if (isGroupJid(chatId)) return '';
+    if (!this.isOwn(chatId) && this.isOwn(altChatId)) return '';
+    return altChatId;
   }
 
   saveSettings() {
@@ -650,10 +735,16 @@ class ChatStore {
   }
 
   resolveAliases(chatId, altChatId = '') {
+    if (isGroupJid(chatId)) {
+      return { canonical: chatId, aliases: [chatId] };
+    }
+    const targetIsOwn = this.isOwn(chatId);
     const jids = new Set();
     const queue = [];
     for (const raw of [chatId, altChatId]) {
-      if (isPersonalJid(raw)) queue.push(raw);
+      if (!isPersonalJid(raw)) continue;
+      if (!targetIsOwn && this.isOwn(raw)) continue;
+      queue.push(raw);
     }
     while (queue.length > 0) {
       const cur = queue.shift();
@@ -662,13 +753,30 @@ class ChatStore {
       const d = digitsOnly(cur);
       if (cur.endsWith('@lid')) {
         const phone = this.contacts.lidToPhone[d];
-        if (phone) {
+        if (phone && (targetIsOwn ? this.ownDigits.has(phone) : !this.ownDigits.has(phone))) {
           queue.push(`${phone}@s.whatsapp.net`);
           queue.push(`${phone}@c.us`);
         }
       } else {
-        const lid = this.contacts.phoneToLid[d];
-        if (lid) queue.push(`${lid}@lid`);
+        const primaryLid = this.contacts.phoneToLid[d];
+        if (
+          primaryLid
+          && this.contacts.lidToPhone[primaryLid] === d
+          && (targetIsOwn ? this.ownDigits.has(primaryLid) : !this.ownDigits.has(primaryLid))
+        ) {
+          queue.push(`${primaryLid}@lid`);
+        }
+        const multiLids = this.phoneToLids.get(d);
+        if (multiLids) {
+          for (const lid of multiLids) {
+            if (
+              this.contacts.lidToPhone[lid] === d
+              && (targetIsOwn ? this.ownDigits.has(lid) : !this.ownDigits.has(lid))
+            ) {
+              queue.push(`${lid}@lid`);
+            }
+          }
+        }
         queue.push(`${d}@s.whatsapp.net`);
         queue.push(`${d}@c.us`);
       }
@@ -682,12 +790,17 @@ class ChatStore {
   }
 
   getSettings(chatId, altChatId = '') {
+    if (isGroupJid(chatId)) {
+      const s = this.chatSettings[chatId] || null;
+      return { key: s ? chatId : null, canonical: chatId, settings: s, aliases: [chatId] };
+    }
     const { canonical, aliases } = this.resolveAliases(chatId, altChatId);
     const digitsSet = new Set(aliases.map(digitsOnly).filter(Boolean));
     for (const j of aliases) {
       if (this.chatSettings[j]) return { key: j, canonical, settings: this.chatSettings[j], aliases };
     }
     for (const [k, v] of Object.entries(this.chatSettings)) {
+      if (isGroupJid(k)) continue;
       if (digitsSet.has(digitsOnly(k))) {
         return { key: k, canonical: k, settings: v, aliases };
       }
@@ -719,6 +832,7 @@ class ChatStore {
 
   linkPair(jidA, jidB) {
     if (!isPersonalJid(jidA) || !isPersonalJid(jidB)) return false;
+    if (this.ownDigits.size > 0 && (this.isOwn(jidA) !== this.isOwn(jidB))) return false;
     let lid = '';
     let phone = '';
     if (jidA.endsWith('@lid') && !jidB.endsWith('@lid')) {
@@ -730,11 +844,25 @@ class ChatStore {
     }
     if (!lid || !phone) return false;
     let changed = false;
-    if (this.contacts.lidToPhone[lid] !== phone) {
+    const prevPhone = this.contacts.lidToPhone[lid];
+    if (prevPhone && prevPhone !== phone) {
+      const oldSet = this.phoneToLids.get(prevPhone);
+      if (oldSet) {
+        oldSet.delete(lid);
+        if (oldSet.size === 0) this.phoneToLids.delete(prevPhone);
+      }
+      if (this.contacts.phoneToLid[prevPhone] === lid) {
+        delete this.contacts.phoneToLid[prevPhone];
+        changed = true;
+      }
+    }
+    this._indexLidPhone(lid, phone);
+    if (prevPhone !== phone) {
       this.contacts.lidToPhone[lid] = phone;
       changed = true;
     }
-    if (this.contacts.phoneToLid[phone] !== lid) {
+    const prevLid = this.contacts.phoneToLid[phone];
+    if (!prevLid || this.contacts.lidToPhone[prevLid] !== phone) {
       this.contacts.phoneToLid[phone] = lid;
       changed = true;
     }
@@ -771,6 +899,7 @@ class ChatStore {
     const found = this.getSettings(chatId, altChatId);
     const digitsSet = new Set(found.aliases.map(digitsOnly).filter(Boolean));
     for (const [k, v] of Object.entries(this.chatSettings)) {
+      if (isGroupJid(k)) continue;
       if (digitsSet.has(digitsOnly(k)) && v && v.manualOff) return false;
     }
     const name = explicitName || this.getBestName(found.aliases, found.settings?.label || '');
@@ -808,10 +937,12 @@ class ChatStore {
     else if (patch.manualOff !== undefined) next.manualOff = Boolean(patch.manualOff);
 
     // Синхронизируем дубликаты алиасов, чтобы @lid и @s.whatsapp.net не расходились.
-    const digitsSet = new Set(found.aliases.map(digitsOnly).filter(Boolean));
-    for (const k of Object.keys(this.chatSettings)) {
-      if (k !== writeKey && digitsSet.has(digitsOnly(k))) {
-        this.chatSettings[k] = { ...next };
+    if (!isGroupJid(writeKey)) {
+      const digitsSet = new Set(found.aliases.map(digitsOnly).filter(Boolean));
+      for (const k of Object.keys(this.chatSettings)) {
+        if (k !== writeKey && !isGroupJid(k) && digitsSet.has(digitsOnly(k))) {
+          this.chatSettings[k] = { ...next };
+        }
       }
     }
     this.chatSettings[writeKey] = next;
@@ -900,7 +1031,30 @@ class ChatStore {
     const itemAliases = new Map();
 
     const consider = (rawJid, setting) => {
-      if (!isPersonalJid(rawJid) || this.isOwn(rawJid)) return;
+      if (!isSupportedChatJid(rawJid)) return;
+      if (isPersonalJid(rawJid) && this.isOwn(rawJid) && !setting?.allowSelf) return;
+      if (isGroupJid(rawJid)) {
+        const gid = `g:${digitsOnly(rawJid)}`;
+        if (seenGroups.has(gid)) return;
+        seenGroups.add(gid);
+        const key = makeChatKey(rawJid);
+        this.keyToJid.set(key, rawJid);
+        const mask = displayMask(rawJid);
+        const label = setting?.label || '';
+        items.push({
+          chatKey: key,
+          displayName: label || mask,
+          maskedId: mask,
+          hasName: Boolean(label),
+          enabled: Boolean(setting?.enabled),
+          targetLang: normalizeLang(setting?.targetLang || 'en'),
+          tts: Boolean(setting?.tts),
+          isAutoContact: false,
+          manualOff: Boolean(setting?.manualOff),
+        });
+        itemAliases.set(key, [rawJid]);
+        return;
+      }
       const resolved = this.resolveAliases(rawJid);
       const groupId = resolved.aliases
         .map((j) => `${j.endsWith('@lid') ? 'l' : 'p'}:${digitsOnly(j)}`)
@@ -1006,12 +1160,28 @@ function createMessageEngine({
   downloadFn = downloadMediaMessage,
   generateAudioFn = generateAudio,
   getConnectedSinceSec = () => 0,
+  getCutoffSec = null,
   log = (m) => console.log(m),
 } = {}) {
   const botMessageIds = new BoundedIdSet();
   const processedMsgIds = new BoundedIdSet();
+  const sentProtoCache = new Map();
   const recentlyTranslated = new Map();
   const chatQueues = new Map();
+
+  function cacheMessage(id, message) {
+    if (!id || !message) return;
+    if (sentProtoCache.has(id)) sentProtoCache.delete(id);
+    sentProtoCache.set(id, message);
+    while (sentProtoCache.size > 500) {
+      const oldest = sentProtoCache.keys().next().value;
+      sentProtoCache.delete(oldest);
+    }
+  }
+
+  function getCachedMessage(id) {
+    return id ? sentProtoCache.get(id) : undefined;
+  }
 
   function isDuplicate(chatKey, text) {
     const hash = crypto.createHash('sha1').update(String(text || '')).digest('hex');
@@ -1032,7 +1202,10 @@ function createMessageEngine({
   async function sendBotMessage(sock, chatId, content, options) {
     if (content?.edit?.id) botMessageIds.add(content.edit.id);
     const sent = await sock.sendMessage(chatId, content, options);
-    if (sent?.key?.id) botMessageIds.add(sent.key.id);
+    if (sent?.key?.id) {
+      botMessageIds.add(sent.key.id);
+      if (sent.message) cacheMessage(sent.key.id, sent.message);
+    }
     return sent;
   }
 
@@ -1066,7 +1239,7 @@ function createMessageEngine({
 
   async function handleCommand(sock, msg, body, resolvedAlt = '') {
     const chatId = msg.key.remoteJid;
-    const altChatId = resolvedAlt || msg.key.remoteJidAlt || msg.key.participantAlt || msg.key.senderPn || '';
+    const altChatId = store.sanitizePeerAlt(chatId, resolvedAlt || msg.key.remoteJidAlt || msg.key.participantAlt || msg.key.senderPn || '', Boolean(msg?.key?.fromMe));
     const cmd = cleanCmdText(body);
 
     const trMatch = /^#(?:translate|tr)(?:\s+([a-z_-]+))?$/.exec(cmd);
@@ -1077,7 +1250,9 @@ function createMessageEngine({
         rawLang = parts[parts.length - 1] || 'en';
       }
       const lang = normalizeLang(rawLang);
-      store.upsertSetting(chatId, altChatId, { enabled: true, targetLang: lang, tts: false, manualOff: false });
+      const patch = { enabled: true, targetLang: lang, tts: false, manualOff: false };
+      if (isPersonalJid(chatId) && store.isOwn(chatId)) patch.allowSelf = true;
+      store.upsertSetting(chatId, altChatId, patch);
       await sendBotMessage(sock, chatId, {
         text: `🌐 Translator ON\n→ Your messages will be translated to: ${lang}\n→ Incoming messages → Russian\n\nCommands: #stop, #tts on, #status`,
       }, { quoted: msg });
@@ -1146,10 +1321,11 @@ function createMessageEngine({
 
     if (!text || !text.trim()) return;
     if (!detectedLang) detectedLang = detectLanguage(text);
+    if (detectedLang === 'none') return;
     detectedLang = langCodeFromLlm(detectedLang) || detectedLang;
 
     if (detectedLang !== MY_LANG && detectedLang !== 'unknown') {
-      const tr = await translateFn(text, detectedLang, MY_LANG);
+      const tr = await translateFn(text, detectedLang, MY_LANG, { tag: audioMedia ? 'in_audio' : 'in_text' });
       if (!tr) return;
       const translation = tr.text;
       const lang = langCodeFromLlm(tr.detectedLang) || detectedLang;
@@ -1160,7 +1336,7 @@ function createMessageEngine({
       log(`[<<] Перевод входящего (${lang}→ru, ${translation.length} симв.)`);
       if (settings.tts) await speakTranslation(sock, chatId, translation);
     } else if (detectedLang === 'unknown') {
-      const tr = await translateFn(text, 'auto', MY_LANG);
+      const tr = await translateFn(text, 'auto', MY_LANG, { tag: audioMedia ? 'in_audio' : 'in_text' });
       if (!tr) return;
       const translation = tr.text;
       const actualLang = langCodeFromLlm(tr.detectedLang) || 'auto';
@@ -1192,10 +1368,11 @@ function createMessageEngine({
         log('[>>] Моё аудио, транскрибация...');
         const result = await transcribeFn(tmpFile, mediaSeconds(msg));
         if (result.text && result.text.trim()) {
-          const tr = await translateFn(result.text, 'auto', settings.targetLang);
+          const tr = await translateFn(result.text, 'auto', settings.targetLang, { tag: 'out_audio' });
           if (!tr) return;
           const translation = trimSingleLineDot(tr.text, result.text);
-          await sendBotMessage(sock, chatId, { text: `🌐 ${translation}` });
+          const outText = translation.startsWith('```') ? `🌐\n${translation}` : `🌐 ${translation}`;
+          await sendBotMessage(sock, chatId, { text: outText });
           log(`[>>] Моё аудио (${langCodeFromLlm(tr.detectedLang) || 'auto'}→${settings.targetLang}, ${translation.length} симв.)`);
         }
       } finally {
@@ -1205,14 +1382,15 @@ function createMessageEngine({
     }
 
     if (text && text.trim() && detectLanguage(text) === MY_LANG) {
-      const tr = await translateFn(text, 'ru', settings.targetLang);
+      const tr = await translateFn(text, 'ru', settings.targetLang, { tag: 'out_text' });
       if (!tr) return;
       const translation = trimSingleLineDot(tr.text, text);
       try {
         await sendBotMessage(sock, chatId, { text: translation, edit: msg.key });
         log(`[>>] EDIT (ru→${settings.targetLang}, ${translation.length} симв.)`);
       } catch (_) {
-        await sendBotMessage(sock, chatId, { text: `🌐 ${translation}` });
+        const outText = translation.startsWith('```') ? `🌐\n${translation}` : `🌐 ${translation}`;
+        await sendBotMessage(sock, chatId, { text: outText });
         log(`[>>] Мой текст (ru→${settings.targetLang}, fallback, ${translation.length} симв.)`);
       }
     }
@@ -1298,34 +1476,46 @@ function createMessageEngine({
   function handleMessages(sock, messages, type = 'notify') {
     if (type !== 'notify' && type !== 'append') return [];
     const promises = [];
-    const connectedSinceSec = getConnectedSinceSec() || 0;
+    const cutoffSec = typeof getCutoffSec === 'function'
+      ? (getCutoffSec() || 0)
+      : (getConnectedSinceSec() ? (getConnectedSinceSec() - 20) : 0);
 
     for (const msg of messages || []) {
       const chatId = msg?.key?.remoteJid;
-      const altChatId = msg?.key?.remoteJidAlt || msg?.key?.participantAlt || msg?.key?.senderPn || '';
-      if (!isPersonalJid(chatId)) continue;
+      if (!isSupportedChatJid(chatId)) continue;
+
+      const rawAlt = msg?.key?.remoteJidAlt || msg?.key?.participantAlt || msg?.key?.senderPn || '';
+      const safeAlt = store.sanitizePeerAlt(chatId, rawAlt, Boolean(msg?.key?.fromMe));
 
       // Всегда обновляем связку @lid ↔ телефон и имя собеседника (даже для старой истории).
-      store.rememberContact({
-        id: chatId,
-        altJid: altChatId,
-        notify: !msg.key.fromMe ? msg.pushName : '',
-      });
+      if (isPersonalJid(chatId)) {
+        store.rememberContact({
+          id: chatId,
+          altJid: safeAlt,
+          notify: !msg.key.fromMe ? msg.pushName : '',
+        });
+      }
 
       const content = unwrapMessage(msg.message);
-      if (!content) continue;
+      if (!content) {
+        if (msg?.messageStubType === 2) {
+          log(`${ts()} WARN [decrypt] Пакет CIPHERTEXT (${displayMask(chatId)}, fromMe=${Boolean(msg?.key?.fromMe)}) — жду повтор от телефона`);
+        }
+        continue;
+      }
 
       const msgId = msg.key.id;
       if (!msgId || botMessageIds.has(msgId) || processedMsgIds.has(msgId)) continue;
 
       const msgTs = extractMsgTimestampSec(msg);
-      if (connectedSinceSec > 0 && msgTs > 0 && msgTs < connectedSinceSec - 20) continue;
-      if (type === 'append' && (!connectedSinceSec || !(msgTs >= connectedSinceSec - 5))) continue;
+      if (cutoffSec > 0 && msgTs > 0 && msgTs < cutoffSec) continue;
+      if (type === 'append' && (!cutoffSec || msgTs < cutoffSec)) continue;
 
       processedMsgIds.add(msgId);
+      if (msg.message) cacheMessage(msgId, msg.message);
 
       const text = extractText(msg);
-      const p = scheduleMessage(sock, msg, altChatId, text);
+      const p = scheduleMessage(sock, msg, safeAlt, text);
       if (p) promises.push(p);
     }
     return promises;
@@ -1334,8 +1524,10 @@ function createMessageEngine({
   return {
     handleMessages,
     sendBotMessage,
+    getCachedMessage,
     botMessageIds,
     processedMsgIds,
+    sentProtoCache,
     chatQueues,
   };
 }
@@ -1559,7 +1751,7 @@ function startService() {
     console.log(`${ts()} WARN ASSEMBLYAI_KEY не задан в .env — резервное распознавание речи (AssemblyAI) отключено`);
   }
 
-  console.log('=== SergD WhatsApp AI Translator (Baileys v2.3, autonomous QR) ===');
+  console.log('=== SergD WhatsApp AI Translator (Baileys v2.4, autonomous QR + tg-format) ===');
   const store = new ChatStore();
   store.load();
 
@@ -1568,6 +1760,7 @@ function startService() {
   const engine = createMessageEngine({
     store,
     getConnectedSinceSec: () => pairing?.connectedSinceSec || 0,
+    getCutoffSec: () => (pairing ? pairing.getMessageCutoffSec() : 0),
   });
 
   function resolveLiveLidPair(jid) {
@@ -1625,6 +1818,7 @@ function startService() {
         browser: ['Translator', 'Chrome', '1.0.0'],
         markOnlineOnConnect: false,
         syncFullHistory: false,
+        getMessage: async (key) => engine.getCachedMessage(key?.id) || undefined,
       });
 
       sock.ev.on('creds.update', () => {
@@ -1694,6 +1888,9 @@ function startService() {
     onUnlinked: () => {
       currentSock = null;
       store.setOwnUser('', '');
+      engine.sentProtoCache.clear();
+      engine.processedMsgIds.clear();
+      engine.botMessageIds.clear();
       store.flushContacts();
     },
   });
@@ -1732,6 +1929,9 @@ if (require.main === module) {
 module.exports = {
   parseAutoContacts,
   matchesAutoContact,
+  isGroupJid,
+  isSupportedChatJid,
+  detectLanguage,
   normalizeLang,
   langCodeFromLlm,
   unwrapMessage,

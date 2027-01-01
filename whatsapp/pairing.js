@@ -137,7 +137,9 @@ class PairingController {
     this.qrExpiresAt = null;
     this.qrSeq = 0;
     this.qrDataUrl = null;
+    this.firstConnectedSinceSec = null;
     this.connectedSinceSec = null;
+    this.lastDisconnectedAtSec = null;
     this.account = null;
     this.shuttingDown = false;
   }
@@ -292,7 +294,9 @@ class PairingController {
     this._transition('START_PAIRING');
     this.lastReason = null;
     this.account = null;
+    this.firstConnectedSinceSec = null;
     this.connectedSinceSec = null;
+    this.lastDisconnectedAtSec = null;
     this.reconnectAttempt = 0;
     this.badSessionStreak = 0;
     this.postScanGrace = false;
@@ -325,6 +329,9 @@ class PairingController {
     } catch (_) {}
     this._clearPairingFields();
     this.lastReason = reason;
+    this.firstConnectedSinceSec = null;
+    this.connectedSinceSec = null;
+    this.lastDisconnectedAtSec = null;
     this.badSessionStreak = 0;
     this._transition('STOP');
     this.onUnlinked(reason);
@@ -353,7 +360,9 @@ class PairingController {
     } catch (_) {}
     this._clearPairingFields();
     this.account = null;
+    this.firstConnectedSinceSec = null;
     this.connectedSinceSec = null;
+    this.lastDisconnectedAtSec = null;
     this.reconnectAttempt = 0;
     this.badSessionStreak = 0;
     this.lastReason = reason;
@@ -391,6 +400,9 @@ class PairingController {
         this.sockGeneration++;
         this._destroySocket(prev);
         this._clearPairingFields();
+        this.firstConnectedSinceSec = null;
+        this.connectedSinceSec = null;
+        this.lastDisconnectedAtSec = null;
         this.lastReason = 'reconnect_limit';
         this._transition('UNLINKED');
         this.onUnlinked('reconnect_limit');
@@ -440,7 +452,9 @@ class PairingController {
       this._clearPairingFields();
       this.reconnectAttempt = 0;
       this.badSessionStreak = 0;
-      this.connectedSinceSec = Math.floor(this.now() / 1000);
+      const nowSec = Math.floor(this.now() / 1000);
+      if (!this.firstConnectedSinceSec) this.firstConnectedSinceSec = nowSec;
+      this.connectedSinceSec = nowSec;
       const user = (sock && sock.user) || {};
       this.account = {
         id: user.id || '',
@@ -456,6 +470,9 @@ class PairingController {
 
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
+      if (this.state === STATES.CONNECTED && this.connectedSinceSec) {
+        this.lastDisconnectedAtSec = Math.floor(this.now() / 1000);
+      }
       this.sock = null;
       this._destroySocket(sock);
 
@@ -468,7 +485,9 @@ class PairingController {
         } catch (_) {}
         this._clearPairingFields();
         this.account = null;
+        this.firstConnectedSinceSec = null;
         this.connectedSinceSec = null;
+        this.lastDisconnectedAtSec = null;
         this.reconnectAttempt = 0;
         this.badSessionStreak = 0;
         this.lastReason = reason;
@@ -490,7 +509,9 @@ class PairingController {
           } catch (_) {}
           this._clearPairingFields();
           this.account = null;
+          this.firstConnectedSinceSec = null;
           this.connectedSinceSec = null;
+          this.lastDisconnectedAtSec = null;
           this.reconnectAttempt = 0;
           this.badSessionStreak = 0;
           this.lastReason = 'bad_session';
@@ -513,7 +534,9 @@ class PairingController {
         this.sockGeneration++;
         this._clearPairingFields();
         this.account = null;
+        this.firstConnectedSinceSec = null;
         this.connectedSinceSec = null;
+        this.lastDisconnectedAtSec = null;
         this.reconnectAttempt = 0;
         this.badSessionStreak = 0;
         this.lastReason = 'connection_replaced';
@@ -562,6 +585,18 @@ class PairingController {
         this._scheduleReconnect(code);
       }
     }
+  }
+
+  getMessageCutoffSec() {
+    if (!this.connectedSinceSec) return 0;
+    if (
+      this.lastDisconnectedAtSec
+      && this.firstConnectedSinceSec
+      && (this.connectedSinceSec - this.lastDisconnectedAtSec) <= 300
+    ) {
+      return Math.max(this.firstConnectedSinceSec - 20, this.lastDisconnectedAtSec - 30);
+    }
+    return this.connectedSinceSec - 20;
   }
 
   shutdown() {

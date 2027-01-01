@@ -65,9 +65,12 @@ class TgFormatTests(unittest.TestCase):
 
             rules = tg_format.build_translation_rules(emojis=True)
             self.assertIn(spec2["sha12"], rules)
-            self.assertIn("1–2", rules)
+            self.assertIn("1–2 mobile lines", rules)
+            self.assertIn("add 0–1 fitting emojis", rules)
             self.assertIn("~180", rules)
-            self.assertIn("~500+ chars", rules)
+            self.assertIn("~500", rules)
+            self.assertIn("~80 chars", rules)
+            self.assertIn("Line 1 (mandatory)", rules)
 
     def test_sample_rental_voice_and_short_one_liner(self):
         sample = (

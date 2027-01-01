@@ -13,6 +13,8 @@ const { STATES, PairingController, maskJid } = require('./pairing');
 const {
   parseAutoContacts,
   matchesAutoContact,
+  isGroupJid,
+  detectLanguage,
   unwrapMessage,
   extractText,
   ChatStore,
@@ -663,6 +665,235 @@ test('v2.3 tg-format: no duplicate echo on text, structured audio, preserves lis
   }], 'notify'));
   const outAudReply = sock.sent.find((s) => s.content.text && s.content.text.includes('When can I pick up')).content.text;
   assert.equal(outAudReply, '🌐 *When can I pick up the car?*\n\n1. What exact time?\n2. Where exactly.');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('v2.4 Bug A1: Baileys v7 fromMe remoteJidAlt (own phone) never hijacks #translate or self-chat', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-v24-a1-'));
+  const settingsFile = path.join(tmpDir, 'settings.json');
+  const ownPhone = '79001112275';
+  const ownLid = '666000111222333';
+  const partnerLid = '888000999111222';
+  const partnerPhone = '628123456789';
+
+  // Pre-seed poisoned self entries AND poisoned contacts_cache links.
+  const contactsFile = path.join(tmpDir, 'c.json');
+  fs.writeFileSync(settingsFile, JSON.stringify({
+    [`${ownPhone}@c.us`]: { enabled: true, targetLang: 'en', tts: false },
+    [`${ownLid}@lid`]: { enabled: true, targetLang: 'en', tts: false },
+    [`${partnerPhone}@s.whatsapp.net`]: { enabled: false, targetLang: 'id', tts: false, manualOff: true },
+  }));
+  const poisonedLid = '999000888777666';
+  fs.writeFileSync(contactsFile, JSON.stringify({
+    lidToPhone: { [poisonedLid]: ownPhone, [ownLid]: ownPhone },
+    phoneToLid: { [ownPhone]: poisonedLid },
+    names: {},
+  }));
+
+  const logs = [];
+  const store = new ChatStore(settingsFile, contactsFile, (m) => logs.push(m));
+  store.load();
+  store.setOwnUser(`${ownPhone}:1@s.whatsapp.net`, `${ownLid}:1@lid`);
+
+  // Poisoned self entries AND poisoned self-peer contacts links MUST be cleaned automatically.
+  assert.equal(store.chatSettings[`${ownPhone}@c.us`], undefined);
+  assert.equal(store.chatSettings[`${ownLid}@lid`], undefined);
+  assert.equal(store.chatSettings[`${partnerPhone}@s.whatsapp.net`].targetLang, 'id');
+  assert.equal(store.contacts.lidToPhone[poisonedLid], undefined);
+  assert.equal(store.contacts.phoneToLid[ownPhone], undefined);
+  assert.equal(store.contacts.lidToPhone[ownLid], ownPhone);
+  assert.ok(logs.some((l) => l.includes('Очищено 2 ошибочных self-записей')));
+  assert.ok(logs.some((l) => l.includes('отравленных self-связок')));
+
+  // Re-linking a LID from oldPhone to newPhone MUST remove old reverse phoneToLids entry.
+  store.linkPair('444000555666777@lid', '628111000222@s.whatsapp.net');
+  store.linkPair('444000555666777@lid', '628999000333@s.whatsapp.net');
+  assert.equal(store.contacts.lidToPhone['444000555666777'], '628999000333');
+  assert.equal(store.contacts.phoneToLid['628111000222'], undefined);
+  assert.equal(store.phoneToLids.get('628111000222'), undefined);
+
+  // Explicit #translate in self-chat sets allowSelf without leaking to any peer chat.
+  assert.equal(store.resolveAliases(`${ownPhone}@s.whatsapp.net`).aliases.some((j) => j.includes(poisonedLid)), false);
+
+  // Unlinked partner @lid sends #translate en with Baileys v7 fromMe remoteJidAlt = OWN PHONE.
+  const otherLid = '777000111222333';
+  let pnLookupCalls = 0;
+  const sock = makeFakeSocket({ id: `${ownPhone}:1@s.whatsapp.net`, lid: `${ownLid}:1@lid` });
+  sock.signalRepository = {
+    lidMapping: {
+      getPNForLID: async (lid) => {
+        pnLookupCalls++;
+        return lid === `${otherLid}@lid` ? `${partnerPhone}@s.whatsapp.net` : null;
+      },
+    },
+  };
+  const translated = [];
+  const engine = createMessageEngine({
+    store,
+    getConnectedSinceSec: () => 1_700_000_000,
+    translateFn: async (txt, src, tgt) => {
+      translated.push({ txt, src, tgt });
+      return { text: `*Translated* (${tgt})`, detectedLang: 'en' };
+    },
+    log: (m) => logs.push(m),
+  });
+
+  await Promise.all(engine.handleMessages(sock, [{
+    key: {
+      id: 'CMD_OWN_ALT_1',
+      remoteJid: `${otherLid}@lid`,
+      remoteJidAlt: `${ownPhone}@s.whatsapp.net`,
+      fromMe: true,
+    },
+    messageTimestamp: 1_700_000_010,
+    message: { conversation: '#translate en' },
+  }], 'notify'));
+
+  // Own phone/lid MUST NOT be created in chatSettings; lookup MUST have run on fromMe; peer chat enabled!
+  assert.equal(store.chatSettings[`${ownPhone}@s.whatsapp.net`], undefined);
+  assert.equal(store.chatSettings[`${ownPhone}@c.us`], undefined);
+  assert.equal(store.chatSettings[`${ownLid}@lid`], undefined);
+  assert.ok(pnLookupCalls >= 1, 'getPNForLID must run on fromMe even when remoteJidAlt was own phone');
+  assert.equal(store.getSettings(`${otherLid}@lid`).settings.enabled, true);
+
+  // Unlinked brand-new @lid with NO phone mapping and remoteJidAlt=ownPhone MUST save partner @lid itself.
+  await Promise.all(engine.handleMessages(sock, [{
+    key: {
+      id: 'CMD_OWN_ALT_2',
+      remoteJid: `${partnerLid}@lid`,
+      remoteJidAlt: `${ownPhone}@s.whatsapp.net`,
+      fromMe: true,
+    },
+    messageTimestamp: 1_700_000_011,
+    message: { conversation: '#translate th' },
+  }], 'notify'));
+  assert.equal(store.chatSettings[`${partnerLid}@lid`].enabled, true);
+  assert.equal(store.chatSettings[`${partnerLid}@lid`].targetLang, 'th');
+  assert.equal(store.chatSettings[`${ownPhone}@s.whatsapp.net`], undefined);
+
+  // Incoming message from partnerLid (with NO remoteJidAlt) MUST now translate!
+  await Promise.all(engine.handleMessages(sock, [{
+    key: { id: 'IN_AFTER_CMD', remoteJid: `${partnerLid}@lid`, fromMe: false },
+    messageTimestamp: 1_700_000_012,
+    message: { conversation: 'Hello!' },
+  }], 'notify'));
+  assert.equal(translated.length, 1);
+  assert.equal(translated[0].tgt, 'ru');
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('v2.4 Bugs A2-A5 & B: multi-LID, URL detectLanguage, @g.us groups, reconnect cutoff, CIPHERTEXT retry, fence prefix', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-v24-all-'));
+  const authDir = path.join(tmpDir, '.baileys_auth');
+  fs.mkdirSync(authDir, { recursive: true });
+  // A2: 1 phone mapped to 2 distinct @lid files (reverse mappings)
+  fs.writeFileSync(path.join(authDir, 'lid-mapping-11100000000001_reverse.json'), JSON.stringify('628555000111'));
+  fs.writeFileSync(path.join(authDir, 'lid-mapping-22200000000002_reverse.json'), JSON.stringify('628555000111'));
+  fs.writeFileSync(path.join(authDir, 'lid-mapping-628555000111.json'), JSON.stringify('11100000000001'));
+
+  const store = new ChatStore(path.join(tmpDir, 's.json'), path.join(tmpDir, 'c.json'), () => {}, authDir);
+  store.load();
+  // Second importAuthLidMappings MUST produce 0 changes (no ping-pong!).
+  assert.equal(store.importAuthLidMappings(authDir), 0);
+  store.upsertSetting('628555000111@s.whatsapp.net', '', { enabled: true, targetLang: 'en', manualOff: false });
+  assert.equal(store.getSettings('11100000000001@lid').settings.enabled, true);
+  assert.equal(store.getSettings('22200000000002@lid').settings.enabled, true);
+
+  // A3: detectLanguage strips URLs/code and skips letterless strings
+  assert.equal(detectLanguage('Ок https://example.com/very/long/path/1234567890'), 'ru');
+  assert.equal(detectLanguage('Посмотри Google Maps https://maps.google.com/?q=12345'), 'ru');
+  assert.equal(detectLanguage('Hi ok thanks'), 'unknown');
+  assert.equal(detectLanguage('https://example.com/foo'), 'none');
+  assert.equal(detectLanguage('👍 12345'), 'none');
+  assert.equal(isGroupJid('120363000111@g.us'), true);
+
+  // A4: PairingController reconnect cutoff preserves messages during 50-min code 500 window
+  const clock = makeFakeClock(1_700_000_000_000);
+  const cbs = [];
+  const pc = new PairingController({
+    authDir,
+    hasSession: () => true,
+    clearAuth: () => {},
+    archiveDeadAuth: () => {},
+    renderQr: async () => '',
+    createSocket: async ({ onConnectionUpdate }) => {
+      cbs.push(onConnectionUpdate);
+      return makeFakeSocket({ id: '79001112233:1@s.whatsapp.net' });
+    },
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    log: () => {},
+  });
+  await pc.boot();
+  await cbs[0]({ connection: 'open' });
+  const tOpen1 = Math.floor(clock.now() / 1000);
+  clock.advance(3000_000); // 50 minutes later
+  const tClose = Math.floor(clock.now() / 1000);
+  await cbs[0]({ connection: 'close', lastDisconnect: { error: { output: { statusCode: 500 } } } });
+  clock.advance(4_000);
+  await new Promise((r) => setImmediate(r));
+  await cbs[1]({ connection: 'open' });
+  assert.ok(pc.getMessageCutoffSec() <= tClose - 20);
+  assert.ok(pc.getMessageCutoffSec() > tOpen1);
+
+  // A3 group #translate + A5 CIPHERTEXT retry + getCachedMessage + B fence prefix
+  const logs = [];
+  const sock = makeFakeSocket();
+  const translated = [];
+  const engine = createMessageEngine({
+    store,
+    getCutoffSec: () => pc.getMessageCutoffSec(),
+    downloadFn: async () => Buffer.from('ogg'),
+    transcribeFn: async () => ({ text: 'адрес офиса', lang: 'ru' }),
+    translateFn: async () => {
+      translated.push(1);
+      return { text: '```\nJl. Example 1\n```', detectedLang: 'ru' };
+    },
+    log: (m) => logs.push(m),
+  });
+  // Group command works
+  await Promise.all(engine.handleMessages(sock, [{
+    key: { id: 'GRP_CMD', remoteJid: '120363000111@g.us', fromMe: true },
+    messageTimestamp: tClose + 5,
+    message: { conversation: '#translate id' },
+  }], 'notify'));
+  assert.equal(store.getSettings('120363000111@g.us').settings.enabled, true);
+  assert.ok(store.listChatsForUi('Группа').chats.some((c) => c.maskedId === 'Группа ••0111'));
+
+  // Message arriving in reconnect window as 'append' is NOT dropped
+  await Promise.all(engine.handleMessages(sock, [{
+    key: { id: 'APP_RECON', remoteJid: '120363000111@g.us', fromMe: false },
+    messageTimestamp: tClose + 2,
+    message: { conversation: 'Hello group' },
+  }], 'append'));
+  assert.equal(translated.length, 1);
+
+  // CIPHERTEXT stub logs warning and does NOT block retry with same ID
+  await Promise.all(engine.handleMessages(sock, [{
+    key: { id: 'RETRY_1', remoteJid: '120363000111@g.us', fromMe: false },
+    messageTimestamp: tClose + 6,
+    messageStubType: 2,
+  }], 'notify'));
+  assert.ok(logs.some((l) => l.includes('CIPHERTEXT')));
+  assert.equal(engine.processedMsgIds.has('RETRY_1'), false);
+  await Promise.all(engine.handleMessages(sock, [{
+    key: { id: 'RETRY_1', remoteJid: '120363000111@g.us', fromMe: false },
+    messageTimestamp: tClose + 6,
+    message: { conversation: 'Decrypted retry' },
+  }], 'notify'));
+  assert.equal(translated.length, 2);
+  assert.deepEqual(engine.getCachedMessage('RETRY_1'), { conversation: 'Decrypted retry' });
+
+  // Bug B: outgoing audio starting with ``` puts newline after 🌐
+  await Promise.all(engine.handleMessages(sock, [{
+    key: { id: 'OUT_FENCE', remoteJid: '120363000111@g.us', fromMe: true },
+    messageTimestamp: tClose + 7,
+    message: { audioMessage: { mimetype: 'audio/ogg; codecs=opus', seconds: 5 } },
+  }], 'notify'));
+  assert.ok(sock.sent.some((s) => s.content.text === '🌐\n```\nJl. Example 1\n```'));
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

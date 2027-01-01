@@ -42,6 +42,7 @@ const BARE_URL_RE = /(?:https?|tg):\/\/\S+/gi;
 const URL_TAIL_RE = /[*_~|`.,;:!?)\]»"']+$/;
 const HEADER_LINE_RE = /^#{1,6}\s+(.+?)\s*#*$/;
 const QUOTE_LINE_RE = /^>\s?(.*)$/;
+const STAR_BULLET_RE = /^\*[ \t]+(.+)$/;
 const WORD_RE = /[\p{L}\p{N}_/\\]/u;
 const PYTHON_DUNDERS = new Set([
   'init', 'main', 'name', 'pycache', 'file', 'dir', 'dict', 'class', 'slots',
@@ -180,15 +181,15 @@ function buildTranslationRules({ emojis = true, preserveTokens = false, log = nu
   const spec = getSpec({ log });
   const lines = [
     `FORMATTING RULES (tg-format, spec ${spec.sha12}):`,
-    '- Fidelity first: keep 100% of the speaker\'s facts, numbers, dates, names, questions, and tone. Never invent facts, greetings, apologies, internal jargon, or catchphrases.',
-    '- Short single-thought input (<= ~140 chars, 1 sentence/question): return a natural single-line translation with no artificial headers or bullet lists (bold only a central time/date/number if helpful).',
-    '- Multi-sentence or voice-transcript input (> ~140 chars or >= 2 thoughts/questions):',
-    '  1. Drop pure spoken filler clutter (e.g. \'ну, короче, вот, в общем, то есть\' / \'so, uh, like, I mean, in the end\') while keeping every real fact and question.',
-    '  2. Start directly with the core point or main question; wrap that opening key phrase in **bold** when the message has multiple blocks.',
-    `  3. Paragraph rhythm: max ${spec.paragraphLines} short phone lines (up to ~${spec.paragraphChars} chars) per paragraph, separated by ONE blank line (\\n\\n). Never emit a dense wall of 4+ sentences.`,
-    '  4. Whenever there are 2+ distinct questions, options, or action items, format them as a numbered list (1. ...\\n2. ...) or \'- \' bullets on separate lines.',
-    `  5. Use canonical tg-format syntax ONLY: **bold** (key dates, times, numbers, main point), __italic__ (titles/names), \`code\` (1-2 short codes/IDs), and triple-backtick \`\`\` blocks on their own lines (no **/__/emojis inside \`\`\`) ONLY for long messages (~${spec.cardThreshold}+ chars) containing a verbatim quote, address, requisites, or copyable template.`,
-    '  6. Forbidden syntax: NEVER output # headings, > blockquotes, Markdown tables (| a | b |), HTML tags, or single *italic* / _italic_ emphasis.',
+    '- Fidelity first: keep 100% of real facts, numbers, dates, times, names, places, conditions, questions, and intent. Never invent facts, internal jargon, or catchphrases.',
+    '- Short single-thought input (<= ~80 chars, 1 short clause/question, not a multi-question voice note): return a natural single-line translation (bold a central time, date, amount, or number if helpful).',
+    '- Longer input (> ~80 chars), voice-transcript, or >= 2 sentences/questions/items:',
+    '  1. Drop pure spoken filler clutter (\'ну, короче, вот, в общем, в итоге, то есть, слушай\' / \'so, uh, like, I mean, in the end, basically\') AND filler greetings/apologies (do NOT translate casual opening \'ну привет\' / \'so hi\' before real questions; keep a greeting ONLY if the whole message IS a greeting or wish). Merge repetitive spoken re-phrasings of the same question into crisp text while keeping every real fact.',
+    '  2. Line 1 (mandatory): start directly with the core point or main question in **bold**, followed by ONE blank line (\\n\\n) before details or lists.',
+    `  3. Mobile bubble rhythm: short paragraphs of ${spec.paragraphLines} mobile lines (~90–160 chars, never exceeding ~${spec.paragraphChars} chars or 4+ sentences in one block), separated by ONE blank line (\\n\\n).`,
+    '  4. Whenever there are 2+ distinct questions, options, conditions, or action items, format them as a numbered list (1. ...\\n2. ...) or \'- \' bullets on separate lines, with key times/dates/numbers in **bold**.',
+    `  5. Use canonical tg-format syntax ONLY: **bold** (main point, dates, times, numbers), __italic__ (titles/names), \`code\` (1-2 short codes/IDs), and triple-backtick \`\`\` blocks on their own lines (no **/__/emojis inside \`\`\`) for verbatim quotes, addresses, requisites, or copyable templates (especially in messages >= ~${spec.cardThreshold} chars or explicit address/requisites blocks).`,
+    '  6. Forbidden syntax: NEVER output # headings, > blockquotes, Markdown tables (| a | b |), HTML tags, leading \'* \' bullet lists (use \'- \'), or single *italic* / _italic_ emphasis.',
   ];
   if (emojis) {
     lines.push(
@@ -235,6 +236,9 @@ function cleanOutsideFence(segment) {
     if (h) {
       const title = h[1].trim();
       s = title && !(title.startsWith('**') && title.endsWith('**')) ? `**${title}**` : title;
+    } else {
+      const b = STAR_BULLET_RE.exec(s);
+      if (b) s = `- ${b[1]}`;
     }
     s = s.replace(/[ \t]+([,.;:!?])/g, '$1');
     out.push(s);
@@ -285,7 +289,18 @@ function protectedSpans(text) {
   return spans;
 }
 
-function convertFlank(text, delim, outDelim, { dunderGuard = false } = {}) {
+function wrapWhatsAppSpan(inner, outDelim) {
+  if (!outDelim || !inner.includes('\n')) {
+    return outDelim + inner + outDelim;
+  }
+  return inner.split('\n').map((line) => {
+    const m = /^([ \t]*)(.*?)([ \t]*)$/.exec(line);
+    if (!m || !m[2]) return line;
+    return `${m[1]}${outDelim}${m[2]}${outDelim}${m[3]}`;
+  }).join('\n');
+}
+
+function convertFlank(text, delim, outDelim, { dunderGuard = false, perLine = false } = {}) {
   const n = delim.length;
   const ch = delim[0];
   const spans = protectedSpans(text);
@@ -312,7 +327,8 @@ function convertFlank(text, delim, outDelim, { dunderGuard = false } = {}) {
           j = text.indexOf(delim, j + 1);
         }
         if (found !== -1) {
-          out += outDelim + text.slice(i + n, found) + outDelim;
+          const inner = text.slice(i + n, found);
+          out += perLine ? wrapWhatsAppSpan(inner, outDelim) : outDelim + inner + outDelim;
           i = found + n;
           continue;
         }
@@ -367,9 +383,9 @@ function renderWhatsApp(text) {
     let cur = inlineParts.map((ip, j) => (
       j % 2 === 1 ? ip : ip.replace(MD_LINK_RE, (_, label, url) => (label.trim() === url.trim() ? url : `${label} (${url})`))
     )).join('');
-    cur = convertFlank(cur, '**', '*');
-    cur = convertFlank(cur, '__', '_', { dunderGuard: true });
-    cur = convertFlank(cur, '~~', '~');
+    cur = convertFlank(cur, '**', '*', { perLine: true });
+    cur = convertFlank(cur, '__', '_', { dunderGuard: true, perLine: true });
+    cur = convertFlank(cur, '~~', '~', { perLine: true });
     cur = convertFlank(cur, '||', '');
     return cur;
   }).join('');

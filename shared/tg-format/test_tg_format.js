@@ -49,7 +49,9 @@ test('SKILL.md parsing and 5s throttled mtime hot-reload', () => {
     const rules = tgFormat.buildTranslationRules({ emojis: true });
     assert.ok(rules.includes(s2.sha12));
     assert.ok(rules.includes('~180'));
-    assert.ok(rules.includes('~500+ chars'));
+    assert.ok(rules.includes('~500'));
+    assert.ok(rules.includes('~80 chars'));
+    assert.ok(rules.includes('Line 1 (mandatory)'));
   } finally {
     if (prev === undefined) delete process.env.TG_FORMAT_SKILL_PATH;
     else process.env.TG_FORMAT_SKILL_PATH = prev;

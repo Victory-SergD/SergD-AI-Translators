@@ -46,6 +46,7 @@ _BARE_URL_RE = re.compile(r"(?:https?|tg)://\S+", re.IGNORECASE)
 _URL_TAIL_RE = re.compile(r"[*_~|`.,;:!?)\]»\"']+$")
 _HEADER_LINE_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*$")
 _QUOTE_LINE_RE = re.compile(r"^>\s?(.*)$")
+_STAR_BULLET_RE = re.compile(r"^\*[ \t]+(.+)$")
 _PYTHON_DUNDERS = frozenset({
     "init", "main", "name", "pycache", "file", "dir", "dict", "class", "slots",
     "all", "doc", "spec", "path", "version", "module", "package", "loader",
@@ -238,15 +239,15 @@ def build_translation_rules(*, emojis: bool = True, preserve_tokens: bool = Fals
     spec = get_spec(log=log)
     lines = [
         f"FORMATTING RULES (tg-format, spec {spec['sha12']}):",
-        "- Fidelity first: keep 100% of the speaker's facts, numbers, dates, names, questions, and tone. Never invent facts, greetings, apologies, internal jargon, or catchphrases.",
-        "- Short single-thought input (<= ~140 chars, 1 sentence/question): return a natural single-line translation with no artificial headers or bullet lists (bold only a central time/date/number if helpful).",
-        f"- Multi-sentence or voice-transcript input (> ~140 chars or >= 2 thoughts/questions):",
-        "  1. Drop pure spoken filler clutter (e.g. 'ну, короче, вот, в общем, то есть' / 'so, uh, like, I mean, in the end') while keeping every real fact and question.",
-        "  2. Start directly with the core point or main question; wrap that opening key phrase in **bold** when the message has multiple blocks.",
-        f"  3. Paragraph rhythm: max {spec['paragraph_lines']} short phone lines (up to ~{spec['paragraph_chars']} chars) per paragraph, separated by ONE blank line (\\n\\n). Never emit a dense wall of 4+ sentences.",
-        "  4. Whenever there are 2+ distinct questions, options, or action items, format them as a numbered list (1. ...\\n2. ...) or '- ' bullets on separate lines.",
-        f"  5. Use canonical tg-format syntax ONLY: **bold** (key dates, times, numbers, main point), __italic__ (titles/names), `code` (1-2 short codes/IDs), and triple-backtick ``` blocks on their own lines (no **/__/emojis inside ```) ONLY for long messages (~{spec['card_threshold']}+ chars) containing a verbatim quote, address, requisites, or copyable template.",
-        "  6. Forbidden syntax: NEVER output # headings, > blockquotes, Markdown tables (| a | b |), HTML tags, or single *italic* / _italic_ emphasis.",
+        "- Fidelity first: keep 100% of real facts, numbers, dates, times, names, places, conditions, questions, and intent. Never invent facts, internal jargon, or catchphrases.",
+        "- Short single-thought input (<= ~80 chars, 1 short clause/question, not a multi-question voice note): return a natural single-line translation (bold a central time, date, amount, or number if helpful).",
+        "- Longer input (> ~80 chars), voice-transcript, or >= 2 sentences/questions/items:",
+        "  1. Drop pure spoken filler clutter ('ну, короче, вот, в общем, в итоге, то есть, слушай' / 'so, uh, like, I mean, in the end, basically') AND filler greetings/apologies (do NOT translate casual opening 'ну привет' / 'so hi' before real questions; keep a greeting ONLY if the whole message IS a greeting or wish). Merge repetitive spoken re-phrasings of the same question into crisp text while keeping every real fact.",
+        "  2. Line 1 (mandatory): start directly with the core point or main question in **bold**, followed by ONE blank line (\\n\\n) before details or lists.",
+        f"  3. Mobile bubble rhythm: short paragraphs of {spec['paragraph_lines']} mobile lines (~90–160 chars, never exceeding ~{spec['paragraph_chars']} chars or 4+ sentences in one block), separated by ONE blank line (\\n\\n).",
+        "  4. Whenever there are 2+ distinct questions, options, conditions, or action items, format them as a numbered list (1. ...\\n2. ...) or '- ' bullets on separate lines, with key times/dates/numbers in **bold**.",
+        f"  5. Use canonical tg-format syntax ONLY: **bold** (main point, dates, times, numbers), __italic__ (titles/names), `code` (1-2 short codes/IDs), and triple-backtick ``` blocks on their own lines (no **/__/emojis inside ```) for verbatim quotes, addresses, requisites, or copyable templates (especially in messages >= ~{spec['card_threshold']} chars or explicit address/requisites blocks).",
+        "  6. Forbidden syntax: NEVER output # headings, > blockquotes, Markdown tables (| a | b |), HTML tags, leading '* ' bullet lists (use '- '), or single *italic* / _italic_ emphasis.",
     ]
     if emojis:
         lines.append(
@@ -319,6 +320,10 @@ def _clean_outside_fence(segment: str) -> str:
                 s = f"**{title}**"
             else:
                 s = title
+        else:
+            b = _STAR_BULLET_RE.match(s)
+            if b:
+                s = f"- {b.group(1)}"
         s = re.sub(r"[ \t]+([,.;:!?])", r"\1", s)
         out.append(s)
     flush_quote()
@@ -587,7 +592,22 @@ def _protected_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _wa_convert_flank(text: str, delim: str, out_delim: str, *, dunder_guard: bool = False) -> str:
+def _wrap_wa_span(inner: str, out_delim: str) -> str:
+    if not out_delim or "\n" not in inner:
+        return out_delim + inner + out_delim
+    wrapped: list[str] = []
+    for line in inner.split("\n"):
+        m = re.match(r"^([ \t]*)(.*?)([ \t]*)$", line)
+        if not m or not m.group(2):
+            wrapped.append(line)
+        else:
+            wrapped.append(f"{m.group(1)}{out_delim}{m.group(2)}{out_delim}{m.group(3)}")
+    return "\n".join(wrapped)
+
+
+def _wa_convert_flank(
+    text: str, delim: str, out_delim: str, *, dunder_guard: bool = False, per_line: bool = False
+) -> str:
     n = len(delim)
     c = delim[0]
     spans = _protected_spans(text)
@@ -624,7 +644,7 @@ def _wa_convert_flank(text: str, delim: str, out_delim: str, *, dunder_guard: bo
                     j = text.find(delim, j + 1)
                 if found != -1:
                     inner = text[i + n:found]
-                    out.append(out_delim + inner + out_delim)
+                    out.append(_wrap_wa_span(inner, out_delim) if per_line else out_delim + inner + out_delim)
                     i = found + n
                     continue
         out.append(text[i])
@@ -653,9 +673,9 @@ def render_whatsapp(text: str) -> str:
                     ip,
                 )
         cur = "".join(inline_parts)
-        cur = _wa_convert_flank(cur, "**", "*")
-        cur = _wa_convert_flank(cur, "__", "_", dunder_guard=True)
-        cur = _wa_convert_flank(cur, "~~", "~")
+        cur = _wa_convert_flank(cur, "**", "*", per_line=True)
+        cur = _wa_convert_flank(cur, "__", "_", dunder_guard=True, per_line=True)
+        cur = _wa_convert_flank(cur, "~~", "~", per_line=True)
         cur = _wa_convert_flank(cur, "||", "")
         out.append(cur)
     return re.sub(r"\n{3,}", "\n\n", "".join(out)).strip()
