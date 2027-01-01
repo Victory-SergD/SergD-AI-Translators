@@ -83,6 +83,8 @@ const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 const ASSEMBLYAI_KEY = process.env.ASSEMBLYAI_KEY;
 const TRANSLATE_MODEL = process.env.TRANSLATE_MODEL || 'gpt-4o-mini';
 const TRANSLATE_FALLBACK_MODEL = process.env.TRANSLATE_FALLBACK_MODEL ?? 'gpt-4o-mini';
+const REASONING_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high']);
+const HTTP_503_BACKOFF_MS = [1500, 3000];
 const STT_MODEL = process.env.STT_MODEL ?? 'gpt-4o-mini-transcribe';
 const STT_TRUNCATED_TOKENS = Number(process.env.STT_TRUNCATED_TOKENS || 2000);
 const STT_PRIMARY_MAX_SECONDS = Number(process.env.STT_PRIMARY_MAX_SECONDS || 1400);
@@ -104,8 +106,22 @@ function envAlertThreshold(name, def = 5) {
   return def;
 }
 
+function envReasoningEffort(name, role = 'запасной') {
+  const raw = String(process.env[name] ?? '').trim().toLowerCase();
+  if (!raw) return '';
+  if (REASONING_EFFORTS.has(raw)) {
+    console.log(`${ts()} INFO ${name}=${raw}: ${role} модели перевода шлю reasoning_effort=${raw}`);
+    return raw;
+  }
+  console.log(`${ts()} WARN ${name}=${raw.slice(0, 20)} в .env — не из none/minimal/low/medium/high, параметр не передаю`);
+  return '';
+}
+
 const STT_PRIMARY_FAIL_ALERT = envAlertThreshold('STT_PRIMARY_FAIL_ALERT');
 const TRANSLATE_FALLBACK_ALERT = envAlertThreshold('TRANSLATE_FALLBACK_ALERT');
+const LLM_REASONING_EFFORT = envReasoningEffort('LLM_REASONING_EFFORT', 'основной');
+const LLM_FALLBACK_REASONING_EFFORT = envReasoningEffort('LLM_FALLBACK_REASONING_EFFORT', 'запасной');
+const reasoningRejected = new Set();
 
 let openai = null;
 function getOpenAI() {
@@ -212,18 +228,73 @@ const llmStreak = new FailStreak(
 );
 
 // === LLM / STT / TTS ===
-async function chatCreateWithFallback(params) {
+async function createChatWithEffort(client, model, effort, params, rejected = reasoningRejected) {
+  if (!effort || params.reasoning_effort !== undefined || rejected.has(model)) {
+    return await client.chat.completions.create({ ...params, model }, { maxRetries: 0 });
+  }
+  try {
+    return await client.chat.completions.create({ ...params, model, reasoning_effort: effort }, { maxRetries: 0 });
+  } catch (err) {
+    const about = `${err && err.param || ''} ${err && err.code || ''} ${err && err.message || ''}`;
+    if (!(err && err.status === 400 && /reasoning|thinking/i.test(about))) throw err;
+    rejected.add(model);
+    console.log(`${ts()} WARN [gpt] ${model}: шлюз отверг reasoning_effort=${effort} (HTTP 400) — повторяю без него`);
+    return await client.chat.completions.create({ ...params, model }, { maxRetries: 0 });
+  }
+}
+
+async function chatCreateWithFallback(params, opts = {}) {
+  const client = opts.client || getOpenAI();
+  const primaryModel = opts.primaryModel ?? TRANSLATE_MODEL;
+  const fallbackModel = opts.fallbackModel ?? TRANSLATE_FALLBACK_MODEL;
+  const primaryEffort = opts.primaryEffort !== undefined ? opts.primaryEffort : LLM_REASONING_EFFORT;
+  const fallbackEffort = opts.fallbackEffort !== undefined ? opts.fallbackEffort : LLM_FALLBACK_REASONING_EFFORT;
+  const sleepFn = opts.sleepFn || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const rejected = opts.rejectedSet || reasoningRejected;
+  const streak = opts.streak !== undefined ? opts.streak : llmStreak;
+
   let response;
   try {
-    response = await getOpenAI().chat.completions.create({ ...params, model: TRANSLATE_MODEL }, { maxRetries: 0 });
+    try {
+      response = await createChatWithEffort(client, primaryModel, primaryEffort, params, rejected);
+    } catch (e0) {
+      if (!(e0 && e0.status === 503)) throw e0;
+      console.log(`${ts()} WARN [gpt] ${primaryModel}: HTTP 503 — пауза ${HTTP_503_BACKOFF_MS[0] / 1000} с и повтор основной модели`);
+      await sleepFn(HTTP_503_BACKOFF_MS[0]);
+      response = await createChatWithEffort(client, primaryModel, primaryEffort, params, rejected);
+    }
   } catch (err) {
     const transient = err.status === undefined || err.status === null || err.status >= 500;
-    if (!transient || !TRANSLATE_FALLBACK_MODEL || TRANSLATE_FALLBACK_MODEL === TRANSLATE_MODEL) throw err;
-    console.log(`${ts()} WARN [gpt] ${TRANSLATE_MODEL}: ${err.status ? 'HTTP ' + err.status : 'таймаут/нет связи'} — повторяю на запасной модели ${TRANSLATE_FALLBACK_MODEL}`);
-    llmStreak.fail(err);
-    return await getOpenAI().chat.completions.create({ ...params, model: TRANSLATE_FALLBACK_MODEL }, { maxRetries: 0 });
+    const is503 = err && err.status === 503;
+    if (!fallbackModel || fallbackModel === primaryModel) {
+      if (is503) {
+        console.log(`${ts()} WARN [gpt] ${primaryModel}: повторный HTTP 503 — пауза ${HTTP_503_BACKOFF_MS[1] / 1000} с и финальная попытка`);
+        await sleepFn(HTTP_503_BACKOFF_MS[1]);
+        response = await createChatWithEffort(client, primaryModel, primaryEffort, params, rejected);
+      } else {
+        throw err;
+      }
+    } else if (!transient) {
+      throw err;
+    } else {
+      if (is503) {
+        console.log(`${ts()} WARN [gpt] ${primaryModel}: повторный HTTP 503 — пауза ${HTTP_503_BACKOFF_MS[1] / 1000} с и переход на запасную ${fallbackModel}`);
+        await sleepFn(HTTP_503_BACKOFF_MS[1]);
+      } else {
+        console.log(`${ts()} WARN [gpt] ${primaryModel}: ${err.status ? 'HTTP ' + err.status : 'таймаут/нет связи'} — повторяю на запасной модели ${fallbackModel}`);
+      }
+      if (streak) streak.fail(err);
+      try {
+        return await createChatWithEffort(client, fallbackModel, fallbackEffort, params, rejected);
+      } catch (ef) {
+        if (!(ef && ef.status === 503)) throw ef;
+        console.log(`${ts()} WARN [gpt] ${fallbackModel}: HTTP 503 на запасной — пауза ${HTTP_503_BACKOFF_MS[0] / 1000} с и повтор`);
+        await sleepFn(HTTP_503_BACKOFF_MS[0]);
+        return await createChatWithEffort(client, fallbackModel, fallbackEffort, params, rejected);
+      }
+    }
   }
-  llmStreak.ok();
+  if (streak) streak.ok();
   return response;
 }
 
@@ -1644,7 +1715,13 @@ function createControlServer({
             totalMatched: list.totalMatched,
             totalKnown: list.totalKnown,
             chats: list.chats,
-            models: { translate: TRANSLATE_MODEL, fallback: TRANSLATE_FALLBACK_MODEL, stt: STT_MODEL },
+            models: {
+              translate: TRANSLATE_MODEL,
+              fallback: TRANSLATE_FALLBACK_MODEL,
+              reasoningEffort: LLM_REASONING_EFFORT || null,
+              fallbackReasoningEffort: LLM_FALLBACK_REASONING_EFFORT || null,
+              stt: STT_MODEL,
+            },
           });
         }
         if (urlPath === '/health') {
@@ -1751,7 +1828,8 @@ function startService() {
     console.log(`${ts()} WARN ASSEMBLYAI_KEY не задан в .env — резервное распознавание речи (AssemblyAI) отключено`);
   }
 
-  console.log('=== SergD WhatsApp AI Translator (Baileys v2.4, autonomous QR + tg-format) ===');
+  console.log('=== SergD WhatsApp AI Translator (Baileys v2.5, autonomous QR + tg-format + reasoning_effort) ===');
+  console.log(`${ts()} INFO [gpt] Основная: ${TRANSLATE_MODEL} (effort=${LLM_REASONING_EFFORT || 'default'}), запасная: ${TRANSLATE_FALLBACK_MODEL || 'none'} (effort=${LLM_FALLBACK_REASONING_EFFORT || 'default'})`);
   const store = new ChatStore();
   store.load();
 
@@ -1943,4 +2021,6 @@ module.exports = {
   createMessageEngine,
   createControlServer,
   BoundedIdSet,
+  envReasoningEffort,
+  chatCreateWithFallback,
 };

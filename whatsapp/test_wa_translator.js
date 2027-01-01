@@ -20,6 +20,8 @@ const {
   ChatStore,
   createMessageEngine,
   createControlServer,
+  envReasoningEffort,
+  chatCreateWithFallback,
 } = require('./translator');
 
 function makeFakeClock(startMs = 1_700_000_000_000) {
@@ -896,4 +898,91 @@ test('v2.4 Bugs A2-A5 & B: multi-LID, URL detectLanguage, @g.us groups, reconnec
   assert.ok(sock.sent.some((s) => s.content.text === '🌐\n```\nJl. Example 1\n```'));
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('v2.5 reasoning_effort + 503 backoff & fallback', async () => {
+  const prev = process.env.TEST_WA_EFF;
+  try {
+    for (const val of ['none', 'minimal', 'low', 'medium', 'high', 'LOW']) {
+      process.env.TEST_WA_EFF = val;
+      assert.equal(envReasoningEffort('TEST_WA_EFF', 'основной'), val.toLowerCase());
+    }
+    process.env.TEST_WA_EFF = 'invalid_level';
+    assert.equal(envReasoningEffort('TEST_WA_EFF', 'основной'), '');
+  } finally {
+    if (prev === undefined) delete process.env.TEST_WA_EFF;
+    else process.env.TEST_WA_EFF = prev;
+  }
+
+  const calls = [];
+  const sleeps = [];
+  const script = [
+    Object.assign(new Error('Service Unavailable'), { status: 503 }),
+    Object.assign(new Error('Service Unavailable'), { status: 503 }),
+    { choices: [{ message: { content: '{"translation":"ok"}' } }] },
+  ];
+  const fakeClient = {
+    chat: {
+      completions: {
+        create: async (body) => {
+          calls.push({ model: body.model, effort: body.reasoning_effort });
+          const next = script.shift();
+          if (next instanceof Error) throw next;
+          return next;
+        },
+      },
+    },
+  };
+  const out = await chatCreateWithFallback(
+    { messages: [{ role: 'user', content: 'hi' }] },
+    {
+      client: fakeClient,
+      primaryModel: 'gpt-6-luna',
+      fallbackModel: 'gemini-3.8-flash',
+      primaryEffort: 'low',
+      fallbackEffort: 'minimal',
+      sleepFn: async (ms) => { sleeps.push(ms); },
+      rejectedSet: new Set(),
+      streak: null,
+    },
+  );
+  assert.equal(out.choices[0].message.content, '{"translation":"ok"}');
+  assert.deepEqual(sleeps, [1500, 3000]);
+  assert.deepEqual(calls, [
+    { model: 'gpt-6-luna', effort: 'low' },
+    { model: 'gpt-6-luna', effort: 'low' },
+    { model: 'gemini-3.8-flash', effort: 'minimal' },
+  ]);
+
+  const calls2 = [];
+  const rejected = new Set();
+  let throw400 = true;
+  const fakeClient2 = {
+    chat: {
+      completions: {
+        create: async (body) => {
+          calls2.push({ model: body.model, effort: body.reasoning_effort });
+          if (throw400) {
+            throw400 = false;
+            throw Object.assign(new Error('Unsupported parameter: reasoning_effort'), { status: 400, param: 'reasoning_effort' });
+          }
+          return { choices: [{ message: { content: 'ok' } }] };
+        },
+      },
+    },
+  };
+  await chatCreateWithFallback(
+    { messages: [{ role: 'user', content: '1' }] },
+    { client: fakeClient2, primaryModel: 'gpt-6-luna', fallbackModel: 'gemini-3.8-flash', primaryEffort: 'low', fallbackEffort: 'minimal', sleepFn: async () => {}, rejectedSet: rejected, streak: null },
+  );
+  await chatCreateWithFallback(
+    { messages: [{ role: 'user', content: '2' }] },
+    { client: fakeClient2, primaryModel: 'gpt-6-luna', fallbackModel: 'gemini-3.8-flash', primaryEffort: 'low', fallbackEffort: 'minimal', sleepFn: async () => {}, rejectedSet: rejected, streak: null },
+  );
+  assert.equal(rejected.has('gpt-6-luna'), true);
+  assert.deepEqual(calls2, [
+    { model: 'gpt-6-luna', effort: 'low' },
+    { model: 'gpt-6-luna', effort: undefined },
+    { model: 'gpt-6-luna', effort: undefined },
+  ]);
 });

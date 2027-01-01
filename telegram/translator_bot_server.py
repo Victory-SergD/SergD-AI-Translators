@@ -201,23 +201,25 @@ _chat_client = openai_client.with_options(max_retries=0)  # повтор дел�
 # на размышления и отвечает 3,7–5,1 с (до 13 с); с reasoning_effort=low/minimal — 1,6–2,3 с. Параметр уходит
 # ТОЛЬКО в вызовы запасной модели, основная не меняется. Пусто (по умолчанию) — запрос прежний байт в байт.
 # Допустимо: minimal, low, medium, high; иное — одно предупреждение при старте и пусто.
-_REASONING_EFFORTS = ('minimal', 'low', 'medium', 'high')
+_REASONING_EFFORTS = ('none', 'minimal', 'low', 'medium', 'high')
 
 
-def _env_reasoning_effort(name: str) -> str:
+def _env_reasoning_effort(name: str, role: str = 'запасной') -> str:
     raw = (os.getenv(name) or '').strip()
     if not raw:
         return ''
     if raw.lower() in _REASONING_EFFORTS:
- # одна INFO-строка при старте — подтверждение, что параметр включился (удобно проверять в логах)
-        logger.info(f"{name}={raw.lower()}: запасной модели перевода и резюме шлю reasoning_effort={raw.lower()}")
+        # одна INFO-строка при старте — подтверждение, что параметр включился (удобно проверять в логах)
+        logger.info(f"{name}={raw.lower()}: {role} модели перевода и резюме шлю reasoning_effort={raw.lower()}")
         return raw.lower()
     logger.warning(f"{name}={raw[:20]!r} в .env — не из {'/'.join(_REASONING_EFFORTS)}, параметр не передаю")
     return ''
 
 
-LLM_FALLBACK_REASONING_EFFORT = _env_reasoning_effort('LLM_FALLBACK_REASONING_EFFORT')
-_reasoning_rejected = set()  # запасные модели, которым шлюз отказал в reasoning_effort (400): больше не шлём до рестарта
+LLM_REASONING_EFFORT = _env_reasoning_effort('LLM_REASONING_EFFORT', 'основной')
+LLM_FALLBACK_REASONING_EFFORT = _env_reasoning_effort('LLM_FALLBACK_REASONING_EFFORT', 'запасной')
+_reasoning_rejected = set()  # модели, которым шлюз отказал в reasoning_effort (400): больше не шлём до рестарта
+_reasoning_rejected_lock = threading.Lock()
 
 
 # счётчики подряд идущих сбоев основных моделей. Каждый переход в резерв — WARNING, а log monitor
@@ -358,20 +360,20 @@ def _chat_with_fallback(model, fallback, **kwargs):
     переходы на запасную считаются подряд — на TRANSLATE_FALLBACK_ALERT-м ERROR «основная модель деградировала»."""
     try:
         try:
-            response = _chat_client.chat.completions.create(model=model, **kwargs)
+            response = _primary_create(model, kwargs)
         except openai.InternalServerError as e0:
             if not _is_http_503(e0):
                 raise
             logger.warning(f"  [llm] {model}: HTTP 503 — пауза {_HTTP_503_BACKOFF_S[0]} с и повтор основной модели")
             _llm_sleep(_HTTP_503_BACKOFF_S[0])
-            response = _chat_client.chat.completions.create(model=model, **kwargs)
+            response = _primary_create(model, kwargs)
     except (openai.APIConnectionError, openai.InternalServerError) as e:  # APITimeoutError — подкласс APIConnectionError
         is_503 = _is_http_503(e)
         if not fallback or fallback == model:
             if is_503:
                 logger.warning(f"  [llm] {model}: повторный HTTP 503 — пауза {_HTTP_503_BACKOFF_S[1]} с и финальная попытка")
                 _llm_sleep(_HTTP_503_BACKOFF_S[1])
-                response = _chat_client.chat.completions.create(model=model, **kwargs)
+                response = _primary_create(model, kwargs)
             else:
                 raise
         elif is_503:
@@ -406,26 +408,33 @@ def _chat_with_fallback(model, fallback, **kwargs):
     return response
 
 
-def _fallback_create(fallback, kwargs):
-    """Вызов запасной модели. с LLM_FALLBACK_REASONING_EFFORT добавляет reasoning_effort (kwargs
-    вызывающего не меняются; явно переданный вызывающим reasoning_effort главнее). Шлюз отверг параметр (400 про
-    reasoning/thinking, например запасная — модель без размышлений) → один повтор без него, WARNING, и до рестарта этой
-    модели параметр не шлём. Иные 400 и прочие сбои — как раньше, вызывающему."""
-    effort = LLM_FALLBACK_REASONING_EFFORT
-    if not effort or 'reasoning_effort' in kwargs or fallback in _reasoning_rejected:
-        return _chat_client.chat.completions.create(model=fallback, **kwargs)
+def _model_create(model, effort, kwargs):
+    """Вызов LLM-модели с опциональным reasoning_effort (kwargs вызывающего не меняются; явный reasoning_effort
+    в kwargs главнее). Если шлюз отверг параметр (HTTP 400 про reasoning/thinking) — один повтор без него, WARNING,
+    и до рестарта этой модели параметр больше не шлём. Иные 400 пробрасываются без повтора."""
+    with _reasoning_rejected_lock:
+        rejected = model in _reasoning_rejected
+    if not effort or 'reasoning_effort' in kwargs or rejected:
+        return _chat_client.chat.completions.create(model=model, **kwargs)
     try:
-        return _chat_client.chat.completions.create(model=fallback, **{**kwargs, 'reasoning_effort': effort})
+        return _chat_client.chat.completions.create(model=model, **{**kwargs, 'reasoning_effort': effort})
     except openai.BadRequestError as e:
- # контракт формата ответа шлюза (код/поле/текст 400 про параметр), не понимание смысла.
- # «thinking» — так отказ формулирует родной API Gemini (модель без размышлений)
         about = f"{getattr(e, 'param', '') or ''} {getattr(e, 'code', '') or ''} {e}".lower()
         if 'reasoning' not in about and 'thinking' not in about:
             raise
-        _reasoning_rejected.add(fallback)
-        logger.warning(f"  [llm] {fallback}: шлюз отверг reasoning_effort={effort} (HTTP 400) — повторяю без него, "
-                       f"дальше этой модели параметр не шлю")
-        return _chat_client.chat.completions.create(model=fallback, **kwargs)
+        with _reasoning_rejected_lock:
+            _reasoning_rejected.add(model)
+        logger.warning(f"  [llm] {model}: шлюз отверг reasoning_effort={effort} (HTTP 400) — повторяю без него, "
+                       f"дальше этой модели параметр не шлём")
+        return _chat_client.chat.completions.create(model=model, **kwargs)
+
+
+def _primary_create(model, kwargs):
+    return _model_create(model, LLM_REASONING_EFFORT, kwargs)
+
+
+def _fallback_create(fallback, kwargs):
+    return _model_create(fallback, LLM_FALLBACK_REASONING_EFFORT, kwargs)
 
 
 def _empty_reply(response):
