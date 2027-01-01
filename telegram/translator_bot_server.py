@@ -2911,13 +2911,199 @@ def _custom_topic(message):
     return {}
 
 
+_TEXT_ENTITY_ERR_MARKERS = (
+    *_PARSE_ERR_MARKERS,
+    'entity_bounds_invalid',
+    'entities_too_long',
+    'wrong entity',
+    'user_id_invalid',
+)
+_TEXT_EDIT_REFUSALS = (
+    "message can't be edited",
+    'message is too long',
+    'message to edit not found',
+    'message_id_invalid',
+    'message_edit_time_expired',
+    'chat_admin_required',
+    'not enough rights',
+    'bot_access_forbidden',
+    'business_bot_missing',
+)
+
+
+def _can_edit_source_message(message, is_business: bool, is_caption: bool) -> bool:
+    """Only outgoing non-caption, non-forwarded, non-inline business messages can be edited in place."""
+    from_user = getattr(message, 'from_user', None)
+    return bool(
+        not is_caption
+        and is_business
+        and from_user
+        and OWNER_ID
+        and str(from_user.id) == str(OWNER_ID)
+        and getattr(message, 'forward_origin', None) is None
+        and getattr(message, 'forward_date', None) is None
+        and getattr(message, 'via_bot', None) is None
+    )
+
+
+def _text_edit_denial(exc) -> bool:
+    """Explicit Telegram refusals proving editMessageText made zero mutation."""
+    if not isinstance(exc, BadRequest):
+        return False
+    try:
+        why = str(exc).casefold()
+        if 'not modified' in why:
+            return False
+        return any(s in why for s in _TEXT_EDIT_REFUSALS)
+    except Exception:
+        return False
+
+
+def _text_entity_denial(exc) -> bool:
+    """Explicit Telegram BadRequest rejecting input entities before mutation."""
+    if not isinstance(exc, BadRequest):
+        return False
+    try:
+        why = str(exc).casefold()
+        if 'not modified' in why:
+            return False
+        return any(s in why for s in _TEXT_ENTITY_ERR_MARKERS)
+    except Exception:
+        return False
+
+
+def _retry_after_seconds(exc) -> float:
+    raw_wait = getattr(exc, 'retry_after', 0) or 0
+    return float(raw_wait.total_seconds() if hasattr(raw_wait, 'total_seconds') else raw_wait)
+
+
+def _entity_key(entities):
+    return [e.to_dict() if hasattr(e, 'to_dict') else repr(e) for e in (entities or ())]
+
+
+async def _edit_text_message(
+    bot,
+    *,
+    chat_id,
+    message_id,
+    business_connection_id,
+    new_text: str,
+    new_entities,
+    fallback_entities=None,
+    allow_plain_fallback: bool = True,
+):
+    """Idempotent edit_message_text with bounded retry and entity fallback."""
+    cur_entities = list(new_entities or ())
+    fallbacks = []
+    if allow_plain_fallback:
+        if fallback_entities is not None:
+            fb = list(fallback_entities)
+            if _entity_key(fb) != _entity_key(cur_entities):
+                fallbacks.append(fb)
+        if cur_entities and (not fallbacks or fallbacks[-1]):
+            fallbacks.append([])
+    net_retries = 0
+    while True:
+        extra = dict(entities=cur_entities, parse_mode=None) if cur_entities else {}
+        try:
+            response = await bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=message_id,
+                business_connection_id=business_connection_id,
+                text=new_text,
+                **extra,
+            )
+            return response, cur_entities
+        except BadRequest as exc:
+            if allow_plain_fallback and _text_entity_denial(exc) and fallbacks:
+                cur_entities = fallbacks.pop(0)
+                logger.warning(
+                    f'[text-translate] разметка в правке не принята ({_tg_why(exc)}) — повтор entities={len(cur_entities)}'
+                )
+                continue
+            raise
+        except telegram.error.RetryAfter as ra:
+            wait_s = _retry_after_seconds(ra)
+            if net_retries >= 2 or not (0 < wait_s <= 5.0):
+                raise
+            net_retries += 1
+            logger.warning(f'[tg-net] edit_text: {_tg_why(ra)} — повтор {net_retries + 1}/3')
+            await asyncio.sleep(wait_s)
+        except NetworkError as ne:
+            if net_retries >= 2:
+                raise
+            net_retries += 1
+            logger.warning(f'[tg-net] edit_text: {_tg_why(ne)} — повтор {net_retries + 1}/3')
+            await asyncio.sleep(1.5 * net_retries)
+
+
+async def _send_text_reply_part(
+    bot,
+    *,
+    chat_id,
+    text: str,
+    reply_to_message_id,
+    business_connection_id,
+    topic_kw: dict,
+    part_entities,
+    allow_plain_fallback: bool = True,
+):
+    """Single-attempt send_message on NetworkError; retries only entity BadRequest or RetryAfter <= 5s."""
+    cur_entities = list(part_entities or ())
+    plain_done = False
+    ra_retries = 0
+    while True:
+        extra = dict(entities=cur_entities, parse_mode=None) if cur_entities else {}
+        try:
+            response = await bot.send_message(
+                chat_id=chat_id,
+                text=text,
+                reply_to_message_id=reply_to_message_id,
+                allow_sending_without_reply=False,
+                business_connection_id=business_connection_id,
+                **topic_kw,
+                **extra,
+            )
+            return response, cur_entities
+        except BadRequest as exc:
+            if allow_plain_fallback and not plain_done and cur_entities and _text_entity_denial(exc):
+                plain_done = True
+                cur_entities = []
+                logger.warning(
+                    f'[text-translate] разметка в ответе не принята ({_tg_why(exc)}) — повтор без entities'
+                )
+                continue
+            raise
+        except telegram.error.RetryAfter as ra:
+            wait_s = _retry_after_seconds(ra)
+            if ra_retries >= 2 or not (0 < wait_s <= 5.0):
+                raise
+            ra_retries += 1
+            logger.warning(f'[tg-net] reply_text: {_tg_why(ra)} — повтор {ra_retries + 1}/3')
+            await asyncio.sleep(wait_s)
+
+
 def _custom_confirm(response, message, value, entities, edited):
     """Check returned entity type, id and UTF-16 position, without new Telegram I/O."""
     try:
         route = getattr(message, 'message_thread_id', None)
         actual_route = getattr(response, 'message_thread_id', None)
+        if getattr(message, 'is_topic_message', False):
+            route_ok = (
+                type(route) is int and route > 0
+                and ((type(actual_route) is int and actual_route == route)
+                     or (edited and actual_route is None))
+            )
+        else:
+            route_ok = (
+                (type(actual_route) is type(route) and actual_route == route)
+                or (edited and actual_route is None and type(route) is int and route > 0)
+                or (not edited and route is None
+                    and getattr(message.chat, 'type', None) in ('group', 'supergroup')
+                    and type(actual_route) is int and actual_route == message.message_id)
+            )
         if (type(response.message_id) is not int or response.message_id <= 0 or
-                type(actual_route) is not type(route) or actual_route != route or
+                not route_ok or
                 type(response.chat.id) is not int or
                 response.chat.id != message.chat.id or response.text != value or
                 (getattr(response, 'business_connection_id', None) or None)
@@ -2926,15 +3112,20 @@ def _custom_confirm(response, message, value, entities, edited):
         if edited:
             if response.message_id != message.message_id:
                 return False
- # An edit of a reply must not acquire a different parent.
+            # An edit of a reply must not acquire an unexpected/different parent;
+            # Telegram Bot API may omit nested reply_to_message in editMessageText responses.
             before = getattr(message, 'reply_to_message', None)
             after = getattr(response, 'reply_to_message', None)
-            if (before is None) != (after is None):
+            if before is None and after is not None:
                 return False
-            if after is not None and (type(after.message_id) is not int or type(after.chat.id) is not int
+            if after is not None and (
+                    before is None
+                    or type(after.message_id) is not int or type(after.chat.id) is not int
                     or after.message_id != before.message_id or after.chat.id != before.chat.id
-                    or getattr(after, 'message_thread_id', None) != getattr(before, 'message_thread_id', None)
-                    or getattr(after, 'business_connection_id', None) != getattr(before, 'business_connection_id', None)):
+                    or getattr(after, 'message_thread_id', None) not in (None, getattr(before, 'message_thread_id', None))
+                    or getattr(after, 'business_connection_id', None) not in (
+                        None, getattr(before, 'business_connection_id', None),
+                        getattr(message, 'business_connection_id', None))):
                 return False
         elif (response.message_id == message.message_id or
               type(response.reply_to_message.message_id) is not int or type(response.reply_to_message.chat.id) is not int or
@@ -2944,7 +3135,7 @@ def _custom_confirm(response, message, value, entities, edited):
                   (None, getattr(message, 'business_connection_id', None)) or
               getattr(response.reply_to_message, 'message_thread_id', None) not in (None, route)):
             return False
- # PTB's MessageEntity equality does not check all optional attributes.
+        # PTB's MessageEntity equality does not check all optional attributes.
         actual = [e.to_dict() for e in (response.entities or ()) if e.type == telegram.MessageEntity.CUSTOM_EMOJI]
         for expected in entities:
             if expected.type == telegram.MessageEntity.CUSTOM_EMOJI:
@@ -2972,25 +3163,58 @@ async def _custom_deliver(context, message, raw, original, translations, records
         return False
     business = getattr(message, 'business_connection_id', None)
     seen = set()
-    for index, (value, entities) in enumerate(blocks):
+    if edit:
+        value, entities = blocks[0]
         try:
-            if edit:
-                response = await context.bot.edit_message_text(
-                    chat_id=message.chat.id, message_id=message.message_id, business_connection_id=business,
-                    text=value, entities=entities, parse_mode=None)
-            else:
-                response = await context.bot.send_message(
-                    chat_id=message.chat.id, reply_to_message_id=message.message_id,
-                    allow_sending_without_reply=False, business_connection_id=business,
-                    text=value, entities=entities, parse_mode=None, **_custom_topic(message))
-        except Exception:
-            logger.error(f'[text-translate] custom emoji unconfirmed, accepted={index} parts={len(blocks)}')
-            return False
-        if (not _custom_confirm(response, message, value, entities, edit)
-                or response.message_id in seen):
-            logger.error(f'[text-translate] custom emoji mismatch, accepted={index} parts={len(blocks)}')
-            return False
-        seen.add(response.message_id)
+            response, sent_entities = await _edit_text_message(
+                context.bot,
+                chat_id=message.chat.id,
+                message_id=message.message_id,
+                business_connection_id=business,
+                new_text=value,
+                new_entities=entities,
+                allow_plain_fallback=False,
+            )
+        except Exception as exc:
+            if not _text_edit_denial(exc):
+                logger.error(f'[text-translate] custom emoji unconfirmed, accepted=0 parts={len(blocks)} ({_tg_why(exc)})')
+                return False
+            logger.warning(f'[text-translate] правка с эмодзи отклонена ({_tg_why(exc)}) — отправляю ответом')
+            edit = False
+            value, entities = _custom_payload(lines)
+            blocks = [(value, entities)]
+            if _custom_units(value) > 4096:
+                blocks = [part for line, spans in lines for part in _custom_continuations(line, spans)]
+            if any(_custom_units(v) > 4096 for v, _ in blocks):
+                logger.error('[text-translate] custom emoji target too long, no send')
+                return False
+        else:
+            if not _custom_confirm(response, message, value, sent_entities, True):
+                logger.error(f'[text-translate] custom emoji mismatch, accepted=0 parts={len(blocks)}')
+                return False
+            seen.add(response.message_id)
+    if not edit:
+        topic_kw = _custom_topic(message)
+        for index, (value, entities) in enumerate(blocks):
+            try:
+                response, sent_entities = await _send_text_reply_part(
+                    context.bot,
+                    chat_id=message.chat.id,
+                    text=value,
+                    reply_to_message_id=message.message_id,
+                    business_connection_id=business,
+                    topic_kw=topic_kw,
+                    part_entities=entities,
+                    allow_plain_fallback=False,
+                )
+            except Exception as exc:
+                logger.error(f'[text-translate] custom emoji unconfirmed, accepted={index} parts={len(blocks)} ({_tg_why(exc)})')
+                return False
+            if (not _custom_confirm(response, message, value, sent_entities, False)
+                    or response.message_id in seen):
+                logger.error(f'[text-translate] custom emoji mismatch, accepted={index} parts={len(blocks)}')
+                return False
+            seen.add(response.message_id)
     logger.info(f'[text-translate] custom emoji verified targets={len(lines)} parts={len(blocks)} edit={int(edit)}')
     return True
 
@@ -3098,8 +3322,7 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                     level = logger.warning if report.get('reported') else logger.error
                     level('[text-translate] custom emoji incomplete target set, no send')
                     return
-                edit = bool(not is_caption and is_business and message.from_user and OWNER_ID
-                            and str(message.from_user.id) == str(OWNER_ID))
+                edit = _can_edit_source_message(message, is_business, is_caption)
                 try:
                     if await _custom_deliver(context, message, raw, original_entities, translations, custom, edit):
                         await translation_once.verified(claim, logger, route='emoji')
@@ -3139,40 +3362,54 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
             translations_block, block_entities = _custom_payload(rendered_lines)
             complete = set(translations) == targets == emitted
             bcid = getattr(message, 'business_connection_id', None)
-            edit = bool(not is_caption and is_business and message.from_user and OWNER_ID
-                        and str(message.from_user.id) == str(OWNER_ID))
-            new_text, new_entities = _custom_payload(rendered_lines, raw if original_entities else text, original_entities)
+            edit = _can_edit_source_message(message, is_business, is_caption)
+            raw_for_edit = raw if original_entities else text
+            new_text, new_entities = _custom_payload(rendered_lines, raw_for_edit, original_entities)
+            _, rendered_only_entities = _custom_payload(rendered_lines, raw_for_edit, ())
             if _custom_units(new_text) > 4096:
                 edit = False
             parts = _custom_continuations(translations_block, block_entities)
+            sent_entities = new_entities
             if edit:
                 try:
-                    extra = dict(entities=new_entities, parse_mode=None) if new_entities else {}
-                    response = await context.bot.edit_message_text(
-                        chat_id=message.chat.id, message_id=message.message_id, business_connection_id=bcid,
-                        text=new_text, **extra)
+                    response, sent_entities = await _edit_text_message(
+                        context.bot,
+                        chat_id=message.chat.id,
+                        message_id=message.message_id,
+                        business_connection_id=bcid,
+                        new_text=new_text,
+                        new_entities=new_entities,
+                        fallback_entities=rendered_only_entities if original_entities else None,
+                        allow_plain_fallback=True,
+                    )
                 except Exception as exc:
- # An ambiguous write must never trigger a second message.
-                    if not (isinstance(exc, telegram.error.BadRequest) and
-                            str(exc).casefold().startswith(("message can't be edited", "message is too long"))):
-                        logger.error('[text-translate] edit outcome unknown, no retry')
+                    # An ambiguous write must never trigger a second message.
+                    if not _text_edit_denial(exc):
+                        logger.error(f'[text-translate] edit outcome unknown, no retry ({_tg_why(exc)})')
                         return
+                    logger.warning(f'[text-translate] правка отклонена Telegram ({_tg_why(exc)}) — отправляю ответом')
                     edit = False
             if edit:
-                valid = _custom_confirm(response, message, new_text, new_entities, True)
+                valid = _custom_confirm(response, message, new_text, sent_entities, True)
             else:
                 seen = set()
+                topic_kw = _custom_topic(message)
                 for value, part_entities in parts:
                     try:
-                        extra = dict(entities=part_entities, parse_mode=None) if part_entities else {}
-                        response = await context.bot.send_message(
-                            chat_id=message.chat.id, text=value, reply_to_message_id=message.message_id,
-                            allow_sending_without_reply=False, business_connection_id=bcid,
-                            **_custom_topic(message), **extra)
-                    except Exception:
-                        logger.error(f'[text-translate] reply outcome unknown, accepted={len(seen)} parts={len(parts)}')
+                        response, sent_part_entities = await _send_text_reply_part(
+                            context.bot,
+                            chat_id=message.chat.id,
+                            text=value,
+                            reply_to_message_id=message.message_id,
+                            business_connection_id=bcid,
+                            topic_kw=topic_kw,
+                            part_entities=part_entities,
+                            allow_plain_fallback=True,
+                        )
+                    except Exception as exc:
+                        logger.error(f'[text-translate] reply outcome unknown, accepted={len(seen)} parts={len(parts)} ({_tg_why(exc)})')
                         return
-                    if not _custom_confirm(response, message, value, part_entities, False) or response.message_id in seen:
+                    if not _custom_confirm(response, message, value, sent_part_entities, False) or response.message_id in seen:
                         break
                     seen.add(response.message_id)
                 valid = len(seen) == len(parts)
@@ -3185,7 +3422,7 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                 action = 'EDIT моего сообщения' if edit else 'Отправлен REPLY с quote'
                 logger.info(f"  [text-translate] {action} ({detected or '?'}→{','.join(translations)})")
         except Exception as e:
-            logger.error('[text-translate] processing failed, review required, no resend')
+            logger.error(f'[text-translate] processing failed, review required, no resend ({_tg_why(e)})')
 
 
 async def handle_business_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
