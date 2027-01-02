@@ -31,7 +31,7 @@ class TgFormatTests(unittest.TestCase):
             p.write_text(
                 "абзац — **2–3 строки (до ~240 знаков)**, целевой объём — **до 900–1 500 знаков**, "
                 "максимум — **~2 000 знаков**. вставк от **~600–700 знаков**. ставь **1–2** подходящих. "
-                "Без приветствий и без извинений. # Заголовки > Цитаты | a | b |",
+                "Без приветствия (3008) и без извинений (2715). # Заголовки > Цитаты | a | b |",
                 encoding="utf-8",
             )
             os.environ["TG_FORMAT_SKILL_PATH"] = str(p)
@@ -71,8 +71,9 @@ class TgFormatTests(unittest.TestCase):
             self.assertIn("~500", rules)
             self.assertIn("~80 chars", rules)
             self.assertIn("Line 1 (mandatory)", rules)
+            self.assertIn("3008", rules)
 
-    def test_sample_rental_voice_and_short_one_liner(self):
+    def test_bohol_rental_voice_and_short_one_liner(self):
         sample = (
             "**When will I be able to pick up the car?**\n\n"
             "Not now, only **tonight** — right?\n\n"
@@ -160,7 +161,7 @@ class TgFormatTests(unittest.TestCase):
         self.assertEqual(tg_format.render_whatsapp(accidental), "*Важно*\n\n_Деталь_\n- 1\n- 2")
         self.assertEqual(tg_format.render_telegram_html(accidental), "<b>Важно</b>\n\n<i>Деталь</i>\n- 1\n- 2")
 
-        # Regression tests for HTML/inline-code/dunder normalization:
+        # Regression tests for reviewer blockers 2a/2b/2c & 3:
         self.assertEqual(tg_format.render_telegram_html("<b>a &amp; b</b>"), "<b>a &amp; b</b>")
         self.assertEqual(tg_format.render_whatsapp("<b>a &amp; b</b>"), "*a & b*")
         self.assertEqual(tg_format.render_telegram_html("<b>run `ls`</b>"), "<b>run <code>ls</code></b>")
@@ -169,17 +170,20 @@ class TgFormatTests(unittest.TestCase):
         self.assertEqual(tg_format.render_telegram_html("<b>Important: </b>text"), "<b>Important:</b> text")
         self.assertEqual(tg_format.render_whatsapp("<b>Important: </b>text"), "*Important:* text")
         self.assertEqual(
-            tg_format.render_telegram_html("__Sample__, __Grab__, <i>world</i>, __init__"),
-            "<i>Sample</i>, <i>Grab</i>, <i>world</i>, __init__",
+            tg_format.render_telegram_html("__Bohol__, __Grab__, <i>world</i>, __init__"),
+            "<i>Bohol</i>, <i>Grab</i>, <i>world</i>, __init__",
         )
         self.assertEqual(
-            tg_format.render_whatsapp("__Sample__, __Grab__, <i>world</i>, __init__"),
-            "_Sample_, _Grab_, _world_, __init__",
+            tg_format.render_whatsapp("__Bohol__, __Grab__, <i>world</i>, __init__"),
+            "_Bohol_, _Grab_, _world_, __init__",
         )
         self.assertEqual(
-            tg_format.render_instagram("__Sample__ &amp; __init__"),
-            "Sample &amp; __init__",
+            tg_format.render_instagram("__Bohol__ &amp; __init__"),
+            "Bohol &amp; __init__",
         )
+        # Regression tests for WhatsApp multiline formatting and leading '* ' bullets:
+        self.assertEqual(tg_format.render_whatsapp("**line 1\nline 2**"), "*line 1*\n*line 2*")
+        self.assertEqual(tg_format.render_whatsapp("* bullet with **bold**"), "- bullet with *bold*")
 
         # Live Mac SKILL.md parses cleanly if present
         live_skill = Path.home() / ".claude/skills/tg-format/SKILL.md"
@@ -189,6 +193,46 @@ class TgFormatTests(unittest.TestCase):
             self.assertNotEqual(spec["sha12"], "builtin")
             self.assertEqual(spec["paragraph_lines"], "2–3")
             self.assertEqual(spec["paragraph_chars"], 250)
+
+    def test_v13_mobile_rhythm_splitter_abbreviations_and_quote_html(self):
+        # Long 5-sentence 337-char paragraph splits into <=2 sentences and <=240 chars
+        wall = (
+            "I wouldn't have flown to Bali otherwise; some friends are nearby, and there'll be photos—dozens of them. "
+            "Then on the 11th, we'll go to Jakarta to extend the documents and get the Indonesian paperwork sorted out. "
+            "We also need to get a one-year visa for Russia. "
+            "That seems to be everything. "
+            "Oh, and after that, I don't know where I'm going."
+        )
+        split = tg_format.clean_formatted_text(wall)
+        blocks = split.split("\n\n")
+        self.assertGreaterEqual(len(blocks), 3)
+        for b in blocks:
+            self.assertLessEqual(len(b), 240)
+        self.assertEqual(split.replace("\n\n", " "), wall)
+
+        # Abbreviations, bold spans, and long URLs MUST NOT break mid-span
+        abbr = (
+            "Встретимся в г. Москва, ул. Ленина, д. 5. "
+            "Адрес на карте [очень длинная ссылка](https://example.com/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u/v/w/x/y/z) и "
+            "**Bold one. Bold two.** Следующее предложение длинное, чтобы точно перевалить за двести сорок символов и проверить разбиение на мобильном экране. "
+            "Jl. Raya 10. Next line stays intact and concise."
+        )
+        cleaned_abbr = tg_format.clean_formatted_text(abbr)
+        self.assertIn("г. Москва, ул. Ленина, д. 5.", cleaned_abbr)
+        self.assertIn("**Bold one. Bold two.**", cleaned_abbr)
+        self.assertIn("Jl. Raya 10. Next line stays intact", cleaned_abbr)
+        # Verify HTML rendering and plain_ref stay consistent
+        plain_ref = tg_format.strip_plain(cleaned_abbr, keep_link_urls=False)
+        self.assertIn("Bold one. Bold two.", plain_ref)
+
+        # clean_source=True and render_telegram_quote_html (<pre> -> <code>)
+        rules_src = tg_format.build_translation_rules(emojis=True, clean_source=True)
+        self.assertIn("formatted_source", rules_src)
+        self.assertIn("routes, stages, dates, steps", rules_src)
+        q_html = tg_format.render_telegram_quote_html("**Итог**\n\n```\nJl. Raya <1>\n```")
+        self.assertNotIn("<pre>", q_html)
+        self.assertIn("<b>Итог</b>", q_html)
+        self.assertIn("<code>Jl. Raya &lt;1&gt;</code>", q_html)
 
 
 if __name__ == "__main__":

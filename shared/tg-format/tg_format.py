@@ -1,7 +1,7 @@
 """Unified tg-format loader, prompt builder, and per-platform renderer (Python 3.9+ stdlib).
 
 Reads live SKILL.md with a 5-second throttled stat()/mtime check so updates
-take effect without restarting running translator bots.
+syncing from Mac take effect without restarting translator bots.
 """
 from __future__ import annotations
 
@@ -47,6 +47,18 @@ _URL_TAIL_RE = re.compile(r"[*_~|`.,;:!?)\]»\"']+$")
 _HEADER_LINE_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*$")
 _QUOTE_LINE_RE = re.compile(r"^>\s?(.*)$")
 _STAR_BULLET_RE = re.compile(r"^\*[ \t]+(.+)$")
+_LIST_LINE_RE = re.compile(r"^(?:-\s+|\d+[.)]\s+)")
+_SENT_BOUNDARY_RE = re.compile(r"([.!?…]+(?:[»\"')\]*_~`])*)\s+")
+_DOTTED_ABBR_RE = re.compile(r"(?:[A-Za-zА-Яа-яЁё]\.){2,}$")
+_NON_SPLIT_ABBRS = frozenset({
+    "г", "ул", "д", "кв", "стр", "корп", "обл", "см", "им", "руб", "коп", "тыс",
+    "млн", "млрд", "др", "пр", "рис", "табл", "ст", "п", "ч", "мин", "сек",
+    "mr", "mrs", "ms", "dr", "prof", "st", "ave", "blvd", "rd", "jl", "jln",
+    "no", "vs", "etc", "inc", "ltd", "co", "jr", "sr", "approx", "est", "fig",
+    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec",
+})
+_PRE_CODE_RE = re.compile(r"<pre>\s*<code(?:\s+class=[\"'][^\"']*[\"'])?>([\s\S]*?)</code>\s*</pre>", re.I)
+_PRE_ONLY_RE = re.compile(r"<pre>([\s\S]*?)</pre>", re.I)
 _PYTHON_DUNDERS = frozenset({
     "init", "main", "name", "pycache", "file", "dir", "dict", "class", "slots",
     "all", "doc", "spec", "path", "version", "module", "package", "loader",
@@ -72,7 +84,7 @@ def _is_python_dunder(token: str) -> bool:
 
 
 class _DunderGuard:
-    """Narrow mdparse._DUNDER so real Python dunders stay literal while __Title__/__world__ italicize."""
+    """Narrow mdparse._DUNDER so real Python dunders stay literal while __Bohol__/__world__ italicize."""
 
     def fullmatch(self, s: str) -> bool:
         return _is_python_dunder(s)
@@ -193,8 +205,8 @@ def _parse_skill(raw: bytes, source: str) -> dict:
     if m_emoji:
         spec["emoji_range"] = re.sub(r"\s+", "", m_emoji.group(1)).replace("-", "–")
 
-    spec["no_greetings"] = "без приветстви" in text.lower() or "no greetings" in text.lower()
-    spec["no_apologies"] = "без извинени" in text.lower() or "no apologies" in text.lower()
+    spec["no_greetings"] = ("3008" in text) or ("без приветстви" in text.lower())
+    spec["no_apologies"] = ("2715" in text) or ("без извинени" in text.lower())
     spec["forbid_headers"] = "# Заголовки" in text
     spec["forbid_blockquotes"] = "> Цитаты" in text
     spec["forbid_tables"] = "| a | b |" in text
@@ -235,17 +247,20 @@ def get_spec(*, force: bool = False, now: float | None = None, log=None) -> dict
         return _CACHE["spec"]
 
 
-def build_translation_rules(*, emojis: bool = True, preserve_tokens: bool = False, log=None) -> str:
+def build_translation_rules(
+    *, emojis: bool = True, preserve_tokens: bool = False, clean_source: bool = False, log=None
+) -> str:
     spec = get_spec(log=log)
+    max_para = min(spec["paragraph_chars"], 240)
     lines = [
-        f"FORMATTING RULES (tg-format, spec {spec['sha12']}):",
+        f"FORMATTING RULES (tg-format v1.3, spec {spec['sha12']}):",
         "- Fidelity first: keep 100% of real facts, numbers, dates, times, names, places, conditions, questions, and intent. Never invent facts, internal jargon, or catchphrases.",
         "- Short single-thought input (<= ~80 chars, 1 short clause/question, not a multi-question voice note): return a natural single-line translation (bold a central time, date, amount, or number if helpful).",
         "- Longer input (> ~80 chars), voice-transcript, or >= 2 sentences/questions/items:",
-        "  1. Drop pure spoken filler clutter ('ну, короче, вот, в общем, в итоге, то есть, слушай' / 'so, uh, like, I mean, in the end, basically') AND filler greetings/apologies (do NOT translate casual opening 'ну привет' / 'so hi' before real questions; keep a greeting ONLY if the whole message IS a greeting or wish). Merge repetitive spoken re-phrasings of the same question into crisp text while keeping every real fact.",
-        "  2. Line 1 (mandatory): start directly with the core point or main question in **bold**, followed by ONE blank line (\\n\\n) before details or lists.",
-        f"  3. Mobile bubble rhythm: short paragraphs of {spec['paragraph_lines']} mobile lines (~90–160 chars, never exceeding ~{spec['paragraph_chars']} chars or 4+ sentences in one block), separated by ONE blank line (\\n\\n).",
-        "  4. Whenever there are 2+ distinct questions, options, conditions, or action items, format them as a numbered list (1. ...\\n2. ...) or '- ' bullets on separate lines, with key times/dates/numbers in **bold**.",
+        "  1. Drop pure spoken filler clutter ('ну, короче, вот, в общем, в итоге, то есть, слушай, и вроде всё, а ну и' / 'so, uh, like, I mean, in the end, basically, that seems to be everything, oh and') AND filler greetings/apologies (rule 3008/2715: do NOT translate casual opening 'ну привет' / 'so hi' before real questions; keep a greeting ONLY if the whole message IS a greeting or wish). Merge repetitive spoken re-phrasings into crisp text while keeping every real fact.",
+        "  2. Line 1 (mandatory): start directly with the core point, main plan, or main question in **bold**, followed by ONE blank line (\\n\\n) before details or lists.",
+        f"  3. Mobile bubble rhythm: at most 2 short sentences per paragraph ({spec['paragraph_lines']} mobile lines, ~90–160 chars, never exceeding ~{max_para} chars or 3+ sentences in one block), separated by ONE blank line (\\n\\n).",
+        "  4. Use lists whenever there are 2+ distinct routes, stages, dates, steps, timeline items, plans, options, conditions, action items, or questions: '- ' bullets for route stops/dates/plans/facts (e.g., '- **Jakarta (from the 11th):** ...'), '1. ...' for sequential actions or questions, with key **dates, times, durations, places, and numbers in bold**.",
         f"  5. Use canonical tg-format syntax ONLY: **bold** (main point, dates, times, numbers), __italic__ (titles/names), `code` (1-2 short codes/IDs), and triple-backtick ``` blocks on their own lines (no **/__/emojis inside ```) for verbatim quotes, addresses, requisites, or copyable templates (especially in messages >= ~{spec['card_threshold']} chars or explicit address/requisites blocks).",
         "  6. Forbidden syntax: NEVER output # headings, > blockquotes, Markdown tables (| a | b |), HTML tags, leading '* ' bullet lists (use '- '), or single *italic* / _italic_ emphasis.",
     ]
@@ -258,6 +273,10 @@ def build_translation_rules(*, emojis: bool = True, preserve_tokens: bool = Fals
     if preserve_tokens:
         lines.append(
             "  8. Inline tokens like ⟦TGE0⟧ stand for custom emoji. Copy each token EXACTLY ONCE in each translation at its matching position. Never alter or spell them out."
+        )
+    if clean_source:
+        lines.append(
+            "  9. Clean transcript (\"formatted_source\"): return the input text in its detected original language with pure spoken filler clutter removed (never drop or invent any real fact, number, date, name, or condition). Bold the core point, key dates, and numbers, and format into crisp <= 2-sentence paragraphs or '- ' bullets (0 added emojis in \"formatted_source\")."
         )
     return "\n".join(lines)
 
@@ -284,6 +303,145 @@ def build_summary_prompt(lang: str = "ru", log=None) -> str:
         "- Forbidden: NEVER output # headings, > blockquotes, Markdown tables (| a | b |), HTML tags, or single *italic* / _italic_.\n"
         f"- Emojis: add {spec['emoji_range']} fitting emojis outside code/links (0 for conflicts, outages, bad news, or money disputes)."
     )
+
+
+def _visible_len(text: str) -> int:
+    s = _MD_LINK_RE.sub(r"\1", text)
+    s = s.replace("**", "").replace("__", "").replace("~~", "").replace("||", "").replace("`", "")
+    return len(s)
+
+
+def _rhythm_protected_spans(line: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for m in _INLINE_CODE_RE.finditer(line):
+        spans.append((m.start(), m.end()))
+    for m in _MD_LINK_RE.finditer(line):
+        spans.append((m.start(), m.end()))
+    spans.extend(_bare_url_spans(line))
+
+    def in_spans(pos: int) -> bool:
+        return any(a <= pos < b for a, b in spans)
+
+    for delim, dunder_guard in (("**", False), ("__", True), ("~~", False), ("||", False)):
+        n = len(delim)
+        c = delim[0]
+        i = 0
+        while i < len(line):
+            if line.startswith(delim, i) and not in_spans(i):
+                before = line[i - 1] if i > 0 else ""
+                if (
+                    i + n < len(line)
+                    and not line[i + n].isspace()
+                    and line[i + n] != c
+                    and before != c
+                    and not (before and _WORD_RE.match(before))
+                ):
+                    j = line.find(delim, i + n + 1)
+                    found = -1
+                    while j != -1:
+                        after = line[j + n] if j + n < len(line) else ""
+                        if (
+                            not line[j - 1].isspace()
+                            and line[j - 1] != c
+                            and after != c
+                            and not (after and _WORD_RE.match(after))
+                            and not in_spans(j)
+                        ):
+                            if not (dunder_guard and _is_python_dunder(line[i + n:j])):
+                                found = j
+                            break
+                        j = line.find(delim, j + 1)
+                    if found != -1:
+                        spans.append((i, found + n))
+                        i = found + n
+                        continue
+            i += 1
+    return spans
+
+
+def _is_sentence_boundary(line: str, match: re.Match, spans: list[tuple[int, int]]) -> bool:
+    start = match.start()
+    end = match.end()
+    if any(a < end and b > start for a, b in spans):
+        return False
+    # Check next visible starter char (skip leading formatting delimiters).
+    idx = end
+    while idx < len(line) and line[idx] in "*_~`«\"'(":
+        idx += 1
+    if idx >= len(line):
+        return False
+    nxt = line[idx]
+    if not (nxt.isupper() or ord(nxt) > 0x2000):
+        return False
+    punct = match.group(1)
+    if punct.startswith(".") and not punct.startswith(".."):
+        before = line[:start]
+        if _DOTTED_ABBR_RE.search(before + "."):
+            return False
+        m_word = re.search(r"([A-Za-zА-Яа-яЁё0-9]+)$", before)
+        if m_word:
+            tok = m_word.group(1)
+            if tok.isdigit() or (len(tok) == 1 and tok.isalpha()) or tok.casefold() in _NON_SPLIT_ABBRS:
+                return False
+    return True
+
+
+def _split_long_prose_line(line: str, max_chars: int = 240) -> list[str]:
+    if _LIST_LINE_RE.match(line) or _visible_len(line) <= max_chars:
+        return [line]
+    spans = _rhythm_protected_spans(line)
+    sentences: list[str] = []
+    cur_start = 0
+    for m in _SENT_BOUNDARY_RE.finditer(line):
+        if _is_sentence_boundary(line, m, spans):
+            chunk = line[cur_start:m.end()].rstrip()
+            if chunk:
+                sentences.append(chunk)
+            cur_start = m.end()
+    tail = line[cur_start:].strip()
+    if tail:
+        sentences.append(tail)
+    if len(sentences) <= 1:
+        return [line]
+
+    groups: list[str] = []
+    cur: list[str] = []
+    for sent in sentences:
+        if not cur:
+            cur.append(sent)
+            continue
+        candidate = f"{' '.join(cur)} {sent}"
+        if len(cur) < 2 and _visible_len(candidate) <= max_chars:
+            cur.append(sent)
+        else:
+            groups.append(" ".join(cur))
+            cur = [sent]
+    if cur:
+        groups.append(" ".join(cur))
+    return groups
+
+
+def enforce_mobile_rhythm(text: str, max_chars: int = 240) -> str:
+    """Deterministically break long prose paragraphs (> max_chars visible) into <=2-sentence mobile blocks."""
+    if not text:
+        return ""
+    parts = _FENCE_RE.split(str(text))
+    rebuilt: list[str] = []
+    for idx, part in enumerate(parts):
+        if not part:
+            continue
+        if idx % 2 == 1:
+            rebuilt.append(part)
+            continue
+        out_lines: list[str] = []
+        for line in part.split("\n"):
+            if not line.strip() or _LIST_LINE_RE.match(line.strip()):
+                out_lines.append(line)
+                continue
+            chunks = _split_long_prose_line(line.strip(), max_chars=max_chars)
+            out_lines.append("\n\n".join(chunks))
+        rebuilt.append("\n".join(out_lines))
+    return re.sub(r"\n{3,}", "\n\n", "".join(rebuilt))
 
 
 def _clean_outside_fence(segment: str) -> str:
@@ -330,7 +488,7 @@ def _clean_outside_fence(segment: str) -> str:
 
     joined = "\n".join(out)
     joined = re.sub(r"\n{3,}", "\n\n", joined)
-    return joined
+    return enforce_mobile_rhythm(joined, max_chars=240)
 
 
 def clean_formatted_text(text: str) -> str:
@@ -571,6 +729,14 @@ def render_telegram_html(text: str) -> str:
     if pos < len(s_plain):
         out.append(html.escape(mdparse.del_surrogate(s_plain[pos:]), quote=False))
     return "".join(out)
+
+
+def render_telegram_quote_html(text: str) -> str:
+    """Render HTML safe inside Telegram <blockquote expandable> (replaces nested <pre> with <code>)."""
+    rendered = render_telegram_html(text)
+    rendered = _PRE_CODE_RE.sub(r"<code>\1</code>", rendered)
+    rendered = _PRE_ONLY_RE.sub(r"<code>\1</code>", rendered)
+    return rendered
 
 
 def _bare_url_spans(text: str) -> list[tuple[int, int]]:

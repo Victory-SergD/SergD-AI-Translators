@@ -415,6 +415,21 @@ async function transcribeAudio(filePath, seconds = 0) {
   }
 }
 
+function isValidFormattedSource(original, candidate, detected) {
+  if (typeof candidate !== 'string' || !candidate.trim()) return false;
+  const plainFmt = tgFormat.stripForTts(candidate);
+  if (!hasSpeech(plainFmt)) return false;
+  const srcHasCyr = /[А-Яа-яЁё]/.test(original || '');
+  const fmtHasCyr = /[А-Яа-яЁё]/.test(plainFmt);
+  if (detected === 'ru' && srcHasCyr && !fmtHasCyr) return false;
+  if (detected === 'th' && /[\u0e00-\u0e7f]/.test(original || '') && !/[\u0e00-\u0e7f]/.test(plainFmt)) return false;
+  if ((detected === 'en' || detected === 'id') && !srcHasCyr && fmtHasCyr) return false;
+  const origLen = String(original || '').trim().length;
+  const minLen = Math.max(2, Math.floor(origLen / 5));
+  const maxLen = origLen * 2 + 120;
+  return plainFmt.length >= minLen && plainFmt.length <= maxLen;
+}
+
 async function translateText(text, sourceLang, targetLang, opts = {}) {
   const langNames = {
     ru: 'Russian', en: 'English', id: 'Indonesian', th: 'Thai',
@@ -424,15 +439,20 @@ async function translateText(text, sourceLang, targetLang, opts = {}) {
   };
   const tgtName = langNames[targetLang] || targetLang;
   const autoDetect = sourceLang === 'auto' || sourceLang === 'unknown' || !sourceLang;
+  const cleanSource = Boolean(opts.cleanSource);
 
   try {
     const formatRules = tgFormat.buildTranslationRules({
       emojis: true,
+      cleanSource,
       log: (m) => console.log(`${ts()} INFO ${m}`),
     });
+    const jsonSchema = cleanSource
+      ? `{"detected_language": "${autoDetect ? 'ISO code (ru/en/id/th/de/etc)' : sourceLang}", "formatted_source": "cleaned original speech in detected language", "translation": "formatted translated text"}`
+      : `{"detected_language": "${autoDetect ? 'ISO code (ru/en/id/th/de/etc)' : sourceLang}", "translation": "formatted translated text"}`;
     const systemPrompt = (autoDetect
-      ? `You are a bilingual translator and mobile message editor. Detect the language of the input, translate it to ${tgtName}, and structure the translation strictly according to the tg-format rules below while preserving 100% of facts, numbers, dates, names, and intent. Return JSON: {"detected_language": "ISO code (ru/en/id/th/de/etc)", "translation": "formatted translated text"}. No explanations.`
-      : `You are a bilingual translator and mobile message editor. Translate from ${langNames[sourceLang] || sourceLang} to ${tgtName}, and structure the translation strictly according to the tg-format rules below while preserving 100% of facts, numbers, dates, names, and intent. Return JSON: {"detected_language": "${sourceLang}", "translation": "formatted translated text"}. No explanations.`)
+      ? `You are a bilingual translator and mobile message editor. Detect the language of the input, translate it to ${tgtName}, and structure the translation strictly according to the tg-format rules below while preserving 100% of facts, numbers, dates, names, and intent. Return JSON: ${jsonSchema}. No explanations.`
+      : `You are a bilingual translator and mobile message editor. Translate from ${langNames[sourceLang] || sourceLang} to ${tgtName}, and structure the translation strictly according to the tg-format rules below while preserving 100% of facts, numbers, dates, names, and intent. Return JSON: ${jsonSchema}. No explanations.`)
       + `\n\n${formatRules}`;
 
     const response = await chatCreateWithFallback({
@@ -442,7 +462,7 @@ async function translateText(text, sourceLang, targetLang, opts = {}) {
       ],
       response_format: { type: 'json_object' },
       max_completion_tokens: 2000,
-    });
+    }, opts.chatOpts);
 
     const choice = response.choices[0];
     const raw = (choice.message.content || '').trim();
@@ -460,13 +480,19 @@ async function translateText(text, sourceLang, targetLang, opts = {}) {
     const rawTranslation = typeof parsed.translation === 'string' ? parsed.translation.trim() : '';
     const translation = tgFormat.renderWhatsApp(rawTranslation);
     if (!translation) throw new Error('в ответе модели нет перевода');
+    const detectedLang = String(parsed.detected_language || sourceLang || 'unknown').toLowerCase();
+    const formattedSource = cleanSource && typeof parsed.formatted_source === 'string'
+      && isValidFormattedSource(text, parsed.formatted_source, langCodeFromLlm(detectedLang) || detectedLang)
+      ? tgFormat.renderWhatsApp(parsed.formatted_source.trim())
+      : '';
     const blocks = translation.split(/\n\s*\n/).filter(Boolean).length;
     const hasBold = /\*[^*\n]+\*/.test(translation);
     const hasList = /(?:^|\n)(?:\d+\.\s+|-\s+)/.test(translation);
-    console.log(`${ts()} INFO [tg-format] ${opts.tag || 'tr'} in=${text.length} out=${translation.length} blocks=${blocks} bold=${hasBold ? 1 : 0} list=${hasList ? 1 : 0}`);
+    console.log(`${ts()} INFO [tg-format] ${opts.tag || 'tr'} in=${text.length} out=${translation.length} blocks=${blocks} bold=${hasBold ? 1 : 0} list=${hasList ? 1 : 0} src_fmt=${formattedSource ? 1 : 0}`);
     return {
       text: translation,
-      detectedLang: String(parsed.detected_language || sourceLang || 'unknown').toLowerCase(),
+      detectedLang,
+      ...(formattedSource ? { formattedSource } : {}),
     };
   } catch (err) {
     console.error(`${ts()} ERROR [gpt] Ошибка перевода: ${err.status || ''} ${err.message}`);
@@ -1511,18 +1537,19 @@ function createMessageEngine({
     detectedLang = langCodeFromLlm(detectedLang) || detectedLang;
 
     if (detectedLang !== MY_LANG && detectedLang !== 'unknown') {
-      const tr = await translateFn(text, detectedLang, MY_LANG, { tag: audioMedia ? 'in_audio' : 'in_text' });
+      const tr = await translateFn(text, detectedLang, MY_LANG, { tag: audioMedia ? 'in_audio' : 'in_text', cleanSource: Boolean(audioMedia) });
       if (!tr) return;
       const translation = tr.text;
       const lang = langCodeFromLlm(tr.detectedLang) || detectedLang;
+      const cleanOrig = (tr.formattedSource && String(tr.formattedSource).trim()) || tgFormat.cleanFormattedText(text);
       const replyText = audioMedia
-        ? `${formatLabeled('📝', lang.toUpperCase(), tgFormat.cleanFormattedText(text))}\n\n${formatLabeled('🌐', 'RU', translation)}`
+        ? `${formatLabeled('📝', lang.toUpperCase(), cleanOrig)}\n\n${formatLabeled('🌐', 'RU', translation)}`
         : formatLabeled('🌐', 'RU', translation);
       await sendBotMessage(sock, chatId, { text: replyText }, { quoted: msg });
       log(`[<<] Перевод входящего (${lang}→ru, ${translation.length} симв.)`);
       if (settings.tts) await speakTranslation(sock, chatId, translation);
     } else if (detectedLang === 'unknown') {
-      const tr = await translateFn(text, 'auto', MY_LANG, { tag: audioMedia ? 'in_audio' : 'in_text' });
+      const tr = await translateFn(text, 'auto', MY_LANG, { tag: audioMedia ? 'in_audio' : 'in_text', cleanSource: Boolean(audioMedia) });
       if (!tr) return;
       const translation = tr.text;
       const actualLang = langCodeFromLlm(tr.detectedLang) || 'auto';
@@ -1530,8 +1557,9 @@ function createMessageEngine({
         log(`[<<] ${audioMedia ? 'Голосовое' : 'Текст'} на русском — перевод не нужен`);
         return;
       }
+      const cleanOrig = (tr.formattedSource && String(tr.formattedSource).trim()) || tgFormat.cleanFormattedText(text);
       const replyText = audioMedia
-        ? `${formatLabeled('📝', actualLang.toUpperCase(), tgFormat.cleanFormattedText(text))}\n\n${formatLabeled('🌐', 'RU', translation)}`
+        ? `${formatLabeled('📝', actualLang.toUpperCase(), cleanOrig)}\n\n${formatLabeled('🌐', 'RU', translation)}`
         : formatLabeled('🌐', 'RU', translation);
       await sendBotMessage(sock, chatId, { text: replyText }, { quoted: msg });
       log(`[<<] Перевод (${actualLang}→ru, ${translation.length} симв.)`);
@@ -2146,4 +2174,6 @@ module.exports = {
   BoundedIdSet,
   envReasoningEffort,
   chatCreateWithFallback,
+  translateText,
+  isValidFormattedSource,
 };

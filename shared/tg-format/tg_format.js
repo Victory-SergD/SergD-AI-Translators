@@ -43,6 +43,16 @@ const URL_TAIL_RE = /[*_~|`.,;:!?)\]»"']+$/;
 const HEADER_LINE_RE = /^#{1,6}\s+(.+?)\s*#*$/;
 const QUOTE_LINE_RE = /^>\s?(.*)$/;
 const STAR_BULLET_RE = /^\*[ \t]+(.+)$/;
+const LIST_LINE_RE = /^(?:-\s+|\d+[.)]\s+)/;
+const SENT_BOUNDARY_RE = /([.!?…]+(?:[»"')\]*_~`])*)\s+/g;
+const DOTTED_ABBR_RE = /(?:[A-Za-zА-Яа-яЁё]\.){2,}$/;
+const NON_SPLIT_ABBRS = new Set([
+  'г', 'ул', 'д', 'кв', 'стр', 'корп', 'обл', 'см', 'им', 'руб', 'коп', 'тыс',
+  'млн', 'млрд', 'др', 'пр', 'рис', 'табл', 'ст', 'п', 'ч', 'мин', 'сек',
+  'mr', 'mrs', 'ms', 'dr', 'prof', 'st', 'ave', 'blvd', 'rd', 'jl', 'jln',
+  'no', 'vs', 'etc', 'inc', 'ltd', 'co', 'jr', 'sr', 'approx', 'est', 'fig',
+  'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+]);
 const WORD_RE = /[\p{L}\p{N}_/\\]/u;
 const PYTHON_DUNDERS = new Set([
   'init', 'main', 'name', 'pycache', 'file', 'dir', 'dict', 'class', 'slots',
@@ -133,8 +143,8 @@ function parseSkill(buf, source) {
   const mEmoji = /\*\*(\d+\s*[–-]\s*\d+)\*\*\s*подходящ/i.exec(text);
   if (mEmoji) spec.emojiRange = mEmoji[1].replace(/\s+/g, '').replace('-', '–');
 
-  spec.noGreetings = /без приветстви|no greetings/i.test(text);
-  spec.noApologies = /без извинени|no apologies/i.test(text);
+  spec.noGreetings = text.includes('3008') || /без приветстви/i.test(text);
+  spec.noApologies = text.includes('2715') || /без извинени/i.test(text);
   spec.forbidHeaders = text.includes('# Заголовки');
   spec.forbidBlockquotes = text.includes('> Цитаты');
   spec.forbidTables = text.includes('| a | b |');
@@ -177,17 +187,18 @@ function getSpec({ force = false, now = Date.now(), log = null } = {}) {
   }
 }
 
-function buildTranslationRules({ emojis = true, preserveTokens = false, log = null } = {}) {
+function buildTranslationRules({ emojis = true, preserveTokens = false, cleanSource = false, log = null } = {}) {
   const spec = getSpec({ log });
+  const maxPara = Math.min(spec.paragraphChars, 240);
   const lines = [
-    `FORMATTING RULES (tg-format, spec ${spec.sha12}):`,
+    `FORMATTING RULES (tg-format v1.3, spec ${spec.sha12}):`,
     '- Fidelity first: keep 100% of real facts, numbers, dates, times, names, places, conditions, questions, and intent. Never invent facts, internal jargon, or catchphrases.',
     '- Short single-thought input (<= ~80 chars, 1 short clause/question, not a multi-question voice note): return a natural single-line translation (bold a central time, date, amount, or number if helpful).',
     '- Longer input (> ~80 chars), voice-transcript, or >= 2 sentences/questions/items:',
-    '  1. Drop pure spoken filler clutter (\'ну, короче, вот, в общем, в итоге, то есть, слушай\' / \'so, uh, like, I mean, in the end, basically\') AND filler greetings/apologies (do NOT translate casual opening \'ну привет\' / \'so hi\' before real questions; keep a greeting ONLY if the whole message IS a greeting or wish). Merge repetitive spoken re-phrasings of the same question into crisp text while keeping every real fact.',
-    '  2. Line 1 (mandatory): start directly with the core point or main question in **bold**, followed by ONE blank line (\\n\\n) before details or lists.',
-    `  3. Mobile bubble rhythm: short paragraphs of ${spec.paragraphLines} mobile lines (~90–160 chars, never exceeding ~${spec.paragraphChars} chars or 4+ sentences in one block), separated by ONE blank line (\\n\\n).`,
-    '  4. Whenever there are 2+ distinct questions, options, conditions, or action items, format them as a numbered list (1. ...\\n2. ...) or \'- \' bullets on separate lines, with key times/dates/numbers in **bold**.',
+    '  1. Drop pure spoken filler clutter (\'ну, короче, вот, в общем, в итоге, то есть, слушай, и вроде всё, а ну и\' / \'so, uh, like, I mean, in the end, basically, that seems to be everything, oh and\') AND filler greetings/apologies (rule 3008/2715: do NOT translate casual opening \'ну привет\' / \'so hi\' before real questions; keep a greeting ONLY if the whole message IS a greeting or wish). Merge repetitive spoken re-phrasings into crisp text while keeping every real fact.',
+    '  2. Line 1 (mandatory): start directly with the core point, main plan, or main question in **bold**, followed by ONE blank line (\\n\\n) before details or lists.',
+    `  3. Mobile bubble rhythm: at most 2 short sentences per paragraph (${spec.paragraphLines} mobile lines, ~90–160 chars, never exceeding ~${maxPara} chars or 3+ sentences in one block), separated by ONE blank line (\\n\\n).`,
+    '  4. Use lists whenever there are 2+ distinct routes, stages, dates, steps, timeline items, plans, options, conditions, action items, or questions: \'- \' bullets for route stops/dates/plans/facts (e.g., \'- **Jakarta (from the 11th):** ...\'), \'1. ...\' for sequential actions or questions, with key **dates, times, durations, places, and numbers in bold**.',
     `  5. Use canonical tg-format syntax ONLY: **bold** (main point, dates, times, numbers), __italic__ (titles/names), \`code\` (1-2 short codes/IDs), and triple-backtick \`\`\` blocks on their own lines (no **/__/emojis inside \`\`\`) for verbatim quotes, addresses, requisites, or copyable templates (especially in messages >= ~${spec.cardThreshold} chars or explicit address/requisites blocks).`,
     '  6. Forbidden syntax: NEVER output # headings, > blockquotes, Markdown tables (| a | b |), HTML tags, leading \'* \' bullet lists (use \'- \'), or single *italic* / _italic_ emphasis.',
   ];
@@ -203,7 +214,140 @@ function buildTranslationRules({ emojis = true, preserveTokens = false, log = nu
       '  8. Inline tokens like ⟦TGE0⟧ stand for custom emoji. Copy each token EXACTLY ONCE in each translation at its matching position. Never alter or spell them out.',
     );
   }
+  if (cleanSource) {
+    lines.push(
+      '  9. Clean transcript ("formatted_source"): return the input text in its detected original language with pure spoken filler clutter removed (never drop or invent any real fact, number, date, name, or condition). Bold the core point, key dates, and numbers, and format into crisp <= 2-sentence paragraphs or \'- \' bullets (0 added emojis in "formatted_source").',
+    );
+  }
   return lines.join('\n');
+}
+
+function visibleLen(text) {
+  return String(text || '')
+    .replace(MD_LINK_RE, '$1')
+    .replace(/\*\*|__|~~|\|\||`/g, '')
+    .length;
+}
+
+function rhythmProtectedSpans(line) {
+  const spans = protectedSpans(line);
+  const inSpans = (pos) => spans.some(([a, b]) => a <= pos && pos < b);
+  for (const [delim, dunderGuard] of [['**', false], ['__', true], ['~~', false], ['||', false]]) {
+    const n = delim.length;
+    const ch = delim[0];
+    let i = 0;
+    while (i < line.length) {
+      if (line.startsWith(delim, i) && !inSpans(i)) {
+        const before = i > 0 ? line[i - 1] : '';
+        const next = i + n < line.length ? line[i + n] : '';
+        if (next && !/\s/.test(next) && next !== ch && before !== ch && !(before && WORD_RE.test(before))) {
+          let j = line.indexOf(delim, i + n + 1);
+          let found = -1;
+          while (j !== -1) {
+            const prev = line[j - 1];
+            const after = j + n < line.length ? line[j + n] : '';
+            if (!/\s/.test(prev) && prev !== ch && after !== ch && !(after && WORD_RE.test(after)) && !inSpans(j)) {
+              if (!(dunderGuard && isPythonDunder(line.slice(i + n, j)))) {
+                found = j;
+              }
+              break;
+            }
+            j = line.indexOf(delim, j + 1);
+          }
+          if (found !== -1) {
+            spans.push([i, found + n]);
+            i = found + n;
+            continue;
+          }
+        }
+      }
+      i += 1;
+    }
+  }
+  return spans;
+}
+
+function isSentenceBoundary(line, match, spans) {
+  const start = match.index;
+  const end = start + match[0].length;
+  if (spans.some(([a, b]) => a < end && b > start)) return false;
+  let idx = end;
+  while (idx < line.length && '*_~`«"\'('.includes(line[idx])) idx += 1;
+  if (idx >= line.length) return false;
+  const nxt = line[idx];
+  const isUpper = /\p{Lu}/u.test(nxt);
+  if (!isUpper && nxt.codePointAt(0) <= 0x2000) return false;
+  const punct = match[1];
+  if (punct.startsWith('.') && !punct.startsWith('..')) {
+    const before = line.slice(0, start);
+    if (DOTTED_ABBR_RE.test(`${before}.`)) return false;
+    const mWord = /([A-Za-zА-Яа-яЁё0-9]+)$/.exec(before);
+    if (mWord) {
+      const tok = mWord[1];
+      if (/^\d+$/.test(tok) || (tok.length === 1 && /\p{L}/u.test(tok)) || NON_SPLIT_ABBRS.has(tok.toLowerCase())) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function splitLongProseLine(line, maxChars = 240) {
+  if (LIST_LINE_RE.test(line) || visibleLen(line) <= maxChars) return [line];
+  const spans = rhythmProtectedSpans(line);
+  const sentences = [];
+  let curStart = 0;
+  SENT_BOUNDARY_RE.lastIndex = 0;
+  let m;
+  while ((m = SENT_BOUNDARY_RE.exec(line)) !== null) {
+    if (isSentenceBoundary(line, m, spans)) {
+      const chunk = line.slice(curStart, m.index + m[0].length).replace(/\s+$/, '');
+      if (chunk) sentences.push(chunk);
+      curStart = m.index + m[0].length;
+    }
+  }
+  const tail = line.slice(curStart).trim();
+  if (tail) sentences.push(tail);
+  if (sentences.length <= 1) return [line];
+
+  const groups = [];
+  let cur = [];
+  for (const sent of sentences) {
+    if (!cur.length) {
+      cur.push(sent);
+      continue;
+    }
+    const candidate = `${cur.join(' ')} ${sent}`;
+    if (cur.length < 2 && visibleLen(candidate) <= maxChars) {
+      cur.push(sent);
+    } else {
+      groups.push(cur.join(' '));
+      cur = [sent];
+    }
+  }
+  if (cur.length) groups.push(cur.join(' '));
+  return groups;
+}
+
+function enforceMobileRhythm(text, maxChars = 240) {
+  if (!text) return '';
+  const parts = String(text).split(FENCE_RE);
+  const rebuilt = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) continue;
+    if (i % 2 === 1) {
+      rebuilt.push(part);
+      continue;
+    }
+    const outLines = part.split('\n').map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || LIST_LINE_RE.test(trimmed)) return line;
+      return splitLongProseLine(trimmed, maxChars).join('\n\n');
+    });
+    rebuilt.push(outLines.join('\n'));
+  }
+  return rebuilt.join('').replace(/\n{3,}/g, '\n\n');
 }
 
 function cleanOutsideFence(segment) {
@@ -244,7 +388,7 @@ function cleanOutsideFence(segment) {
     out.push(s);
   }
   flushQuote();
-  return out.join('\n').replace(/\n{3,}/g, '\n\n');
+  return enforceMobileRhythm(out.join('\n').replace(/\n{3,}/g, '\n\n'), 240);
 }
 
 function cleanFormattedText(text) {
@@ -418,6 +562,7 @@ module.exports = {
   resolveSkillPath,
   getSpec,
   buildTranslationRules,
+  enforceMobileRhythm,
   cleanFormattedText,
   renderWhatsApp,
   stripForTts,

@@ -612,27 +612,24 @@ def _split_message_parts(message_text, parse_mode=None) -> list:
         
  # Функция для проверки незакрытых HTML-тегов
         def ensure_html_tags_closed(text):
- # Список распространенных HTML-тегов в Telegram
-            common_tags = ['b', 'i', 's', 'tg-spoiler', 'code', 'pre', 'a']
-            open_tags = []
-            
- # Добавляем закрывающие теги, если они отсутствуют
-            for tag in common_tags:
- # Подсчитываем количество открывающих и закрывающих тегов (с границей после имени тега)
-                open_count = len(re.findall(rf"<{re.escape(tag)}(?=[>\s])", text)) - text.count(f"</{tag}>")
-                
- # Если есть незакрытые теги, добавляем закрывающие
-                if open_count > 0:
-                    open_tags.extend([tag] * open_count)
-            
- # Закрываем теги в обратном порядке
-            closing_tags = ''
-            for tag in reversed(open_tags):
-                closing_tags += f"</{tag}>"
-            
- # 19.09.2026: возвращаем и сам список — внешний цикл переоткрывает эти теги
- # в следующей части (раньше читал локальную переменную хелпера → NameError)
-            return text + closing_tags, closing_tags, open_tags
+            # Список распространенных HTML-тегов в Telegram (стек в порядке документа)
+            tag_rx = re.compile(r"<(/?)(blockquote|b|i|s|tg-spoiler|code|pre|a)(?=[>\s])([^>]*)>", re.I)
+            stack = []
+            for m in tag_rx.finditer(text):
+                is_close = bool(m.group(1))
+                tag = m.group(2).lower()
+                attrs = m.group(3) or ''
+                if is_close:
+                    for idx in range(len(stack) - 1, -1, -1):
+                        if stack[idx][0] == tag:
+                            del stack[idx]
+                            break
+                else:
+                    reopen = ('blockquote expandable' if tag == 'blockquote' and 'expandable' in attrs.lower() else tag)
+                    stack.append((tag, reopen))
+            closing_tags = ''.join(f"</{tag}>" for tag, _ in reversed(stack))
+            reopen_tags = [reopen for _, reopen in stack]
+            return text + closing_tags, closing_tags, reopen_tags
         
  # Разделяем текст на части с учетом HTML-тегов
         current_position = 0
@@ -1058,8 +1055,30 @@ async def transcribe_audio(audio_file_path: str, duration_s: int = 0) -> tuple[s
                      f"{_stt_why(primary_err) if primary_err else 'не вызывалась'}; AssemblyAI: {aai_error}", exc_info=True)
         raise
 
+def _valid_formatted_source(original: str, candidate: str, detected: str) -> bool:
+    """Validate LLM-cleaned original transcript stays in the original language and preserves length."""
+    if not isinstance(candidate, str) or not candidate.strip():
+        return False
+    plain_fmt = tg_format.strip_plain(candidate, keep_link_urls=False)
+    if not plain_fmt or not _has_speech(plain_fmt):
+        return False
+    src_has_cyr = bool(re.search(r'[А-Яа-яЁё]', original or ''))
+    fmt_has_cyr = bool(re.search(r'[А-Яа-яЁё]', plain_fmt))
+    if detected == 'ru' and src_has_cyr and not fmt_has_cyr:
+        return False
+    if detected == 'th' and re.search(r'[\u0e00-\u0e7f]', original or '') and not re.search(r'[\u0e00-\u0e7f]', plain_fmt):
+        return False
+    if detected in ('en', 'id') and not src_has_cyr and fmt_has_cyr:
+        return False
+    orig_len = len((original or '').strip())
+    min_len = max(2, orig_len // 5)
+    max_len = orig_len * 2 + 120
+    return min_len <= len(plain_fmt) <= max_len
+
+
 async def translate_with_gpt(text: str, source_lang: str, target_languages: list = None,
-                             return_detected: bool = False, emojis: bool = True, _retried: bool = False, _text_report=None):
+                             return_detected: bool = False, emojis: bool = True, _retried: bool = False,
+                             _text_report=None, _source_out: dict = None):
     """Переводит текст используя ChatGPT с учетом целевых языков.
 
     
@@ -1113,54 +1132,56 @@ async def translate_with_gpt(text: str, source_lang: str, target_languages: list
 
         languages_str = ", ".join(target_languages_dict.values())
 
+        want_clean_source = isinstance(_source_out, dict) and auto_mode and 'formatted_source' not in _source_out
         format_rules = tg_format.build_translation_rules(
             emojis=emojis,
-            preserve_tokens=(not emojis and '⟦TGE' in text),
+            preserve_tokens=('⟦TGE' in text),
+            clean_source=want_clean_source,
             log=logger.info,
         )
         if auto_mode:
- # поля под язык оригинала в ответе нет. Раньше было поле на КАЖДЫЙ язык пары с правилом
- # «оставь пустым, если это язык оригинала» — на индонезийском gpt-5.4-mini путал поля (эхо в "indonesian",
- # пустой "russian"), и человеку уходил оригинал без перевода (14.11 13:36 и 16.11 15:54 UTC).
+            # 17.11.2026: поля под язык оригинала в ответе нет (только опциональный очищенный formatted_source).
             codes_str = ", ".join(f"{lang_to_name[c]} ({c})" for c in target_languages if c in lang_to_name)
+            json_schema = (
+                '{"detected_language": "<iso>", "formatted_source": "<cleaned input in detected_language>", '
+                '"translations": {"<iso>": "<translation>"}}'
+                if want_clean_source else
+                '{"detected_language": "<iso>", "translations": {"<iso>": "<translation>"}}'
+            )
             system_prompt = (
-                "You are a professional translator.\n"
+                "You are a bilingual translator and mobile message editor.\n"
                 "1. Detect the language of the input text and put its ISO 639-1 code (ru, en, id, th, ...) "
-                "into \"detected_language\".\n"
+                'into "detected_language".\n'
                 f"2. Translate the text into EVERY language of this list EXCEPT the detected one: {codes_str}. "
                 "If the input language is not in the list, translate into all of them.\n"
-                "Every translation must be complete and written in its target language. Never copy the input "
-                "unchanged, never return an empty translation, never put the detected language into "
-                "\"translations\".\n"
+                "3. Structure every translation strictly according to the tg-format rules below while preserving "
+                "100% of real facts, numbers, dates, times, names, and intent. Never copy the input unchanged, "
+                'never return an empty translation, never put the detected language into "translations".\n'
                 "Example: Indonesian input, list Russian (ru), Indonesian (id) → "
-                "{\"detected_language\": \"id\", \"translations\": {\"ru\": \"<Russian translation>\"}}.\n"
-                "Preserve meaning, tone, style, cultural nuances.\n\n"
+                '{"detected_language": "id", "translations": {"ru": "<Russian translation>"}}.\n\n'
                 f"{format_rules}\n\n"
-                "Return JSON only, in this format: "
-                "{\"detected_language\": \"<iso>\", \"translations\": {\"<iso>\": \"<translation>\"}}"
+                f"Return JSON only, in this format: {json_schema}"
             )
         else:
             format_str = "{" + ", ".join(format_parts) + "}"
             source_lang_name = lang_to_name.get(source_lang, "English")
             system_prompt = (
-                f"You are a professional translator with expertise in {source_lang_name} and {languages_str}.\n"
-                f"Your task is to translate the given {source_lang_name} text while:\n"
-                "1. Preserving the original meaning and context\n"
-                "2. Using natural, fluent language in the target languages\n"
-                "3. Maintaining the tone and style of the original text\n"
-                "4. Being attentive to cultural nuances\n"
-                "5. Using appropriate idioms when applicable\n\n"
+                f"You are a bilingual translator and mobile message editor with expertise in {source_lang_name} and {languages_str}.\n"
+                f"Translate the given {source_lang_name} text into {languages_str} and structure every translation "
+                "strictly according to the tg-format rules below while preserving 100% of real facts, numbers, "
+                "dates, times, names, and intent.\n\n"
                 f"{format_rules}\n\n"
-                f"Return translations in this exact JSON format:\n{format_str}"
+                f"Return JSON only in this exact format:\n{format_str}"
             )
 
         if _text_report is not None and not auto_mode:
             system_prompt += (
                 "\nReturn one complete nonempty translation for every requested field. "
-                "Replace the example values with the actual translations. Do not echo the original "
-                "as a substitute for missing translations. Do not introduce any additional emoji."
+                "Never copy the original unchanged as a substitute for a translation."
             )
-        user_prompt = f"Translate this text with attention to context and cultural nuances: {text}"
+            if not emojis:
+                system_prompt += " Do not introduce any additional emoji."
+        user_prompt = text
 
         logger.info(
             f"🔄 [gpt-translate] mode={'auto' if auto_mode else 'known'} "
@@ -1203,6 +1224,10 @@ async def translate_with_gpt(text: str, source_lang: str, target_languages: list
             detected = 'id'
         if auto_mode and detected:
             logger.info(f"  [gpt-translate] detected source language: {detected}")
+        if want_clean_source:
+            raw_fmt_src = result.get('formatted_source')
+            if isinstance(raw_fmt_src, str) and _valid_formatted_source(text, raw_fmt_src, detected):
+                _source_out['formatted_source'] = tg_format.clean_formatted_text(raw_fmt_src)
 
  # переводы — из {"translations": {"ru": ...}} (auto) или плоских полей {"russian": ...} (known и
  # прежний auto-формат). Ключи — контракт формата ('ru', 'russian', 'RU' → 'ru'), смысл здесь не разбираем.
@@ -1399,9 +1424,13 @@ async def process_message_content(text: str, source_lang: str, chat_settings: di
     
  # Выполняем перевод, если это требуется
     if mode in [MODE_TRANSLATE, MODE_BOTH]:
+        src_box = {}
         translations, detected = await translate_with_gpt(text, source_lang, target_languages,
-                                                          return_detected=True, emojis=False)
+                                                          return_detected=True, emojis=True,
+                                                          _source_out=src_box)
         result["translations"] = translations
+        if src_box.get("formatted_source"):
+            result["formatted_original"] = src_box["formatted_source"]
  # язык голосового определяет LLM перевода (auto) — по нему дальше выбираются язык резюме,
  # подпись оригинала и язык озвучки
         if detected and source_lang in (None, '', 'auto', 'unknown'):
@@ -3304,7 +3333,7 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                 return True
             report = {'usable': usable}
             translations, detected = await translate_with_gpt(protected, gpt_source, target_languages,
-                                                              return_detected=True, emojis=False, _text_report=report)
+                                                              return_detected=True, emojis=(not custom), _text_report=report)
             if not translations:
                 needed = (set(target_languages) & {'ru', 'id', 'th', 'en'}) - {detected}
                 if (not needed or report.get('all_echo')) and not report.get('reported'):
@@ -3651,33 +3680,55 @@ async def _download_to_temp(tg_file, ext: str, t0: float, budget_s: float, is_al
     return temp_audio.name
 
 
+def _render_voice_orig_inner(result: dict) -> str:
+    """Render cleaned original transcript (or raw STT fallback) safe inside <blockquote expandable>."""
+    fmt_orig = result.get("formatted_original")
+    if isinstance(fmt_orig, str) and fmt_orig.strip():
+        if hasattr(tg_format, "render_telegram_quote_html"):
+            return tg_format.render_telegram_quote_html(fmt_orig)
+        rendered = tg_format.render_telegram_html(fmt_orig)
+        rendered = re.sub(
+            r"<pre>\s*<code(?:\s+class=[\"'][^\"']*[\"'])?>([\s\S]*?)</code>\s*</pre>",
+            r"<code>\1</code>",
+            rendered,
+            flags=re.I,
+        )
+        return re.sub(r"<pre>([\s\S]*?)</pre>", r"<code>\1</code>", rendered, flags=re.I)
+    return html.escape(tg_format.clean_formatted_text(result.get("original") or ""), quote=False)
+
+
 def _format_result_message(result: dict, mode: str, detected_lang: str) -> str:
-    """Форматирует результат обработки в Telegram HTML по tg-format для отправки."""
-    parts = []
+    """Форматирует результат обработки в Telegram HTML по tg-format v1.3 для отправки."""
+    sections = []
 
     if mode == MODE_SUMMARIZE:
         if result.get("summary"):
-            parts.append(result["summary"])
+            sections.append(f"📌 <b>Краткое резюме:</b>\n{result['summary']}")
 
     elif mode == MODE_TRANSLATE:
-        orig_html = html.escape(tg_format.clean_formatted_text(result['original']), quote=False)
-        parts.append(f"🎙️ <b>Исходный текст</b> ({LANG_EMOJIS.get(detected_lang, '')}):\n{orig_html}\n")
-        if result.get("translations"):
-            parts.append("🔄 <b>Переводы:</b>")
-            for lang, text in result["translations"].items():
-                if lang != detected_lang:
-                    parts.append(f"{LANG_EMOJIS.get(lang, '')}: {tg_format.render_telegram_html(text)}\n")
+        orig_inner = _render_voice_orig_inner(result)
+        sections.append(
+            f"🎙️ <b>Исходный текст</b> ({LANG_EMOJIS.get(detected_lang, '🌐')})\n"
+            f"<blockquote expandable>{orig_inner}</blockquote>"
+        )
+        for lang, text in (result.get("translations") or {}).items():
+            if lang != detected_lang:
+                sections.append(
+                    f"{LANG_EMOJIS.get(lang, '🌐')} <b>Перевод ({lang.upper()}):</b>\n"
+                    f"{tg_format.render_telegram_html(text)}"
+                )
 
     elif mode == MODE_BOTH:
-        if result.get("translations"):
-            parts.append("🔄 <b>Переводы:</b>")
-            for lang, text in result["translations"].items():
-                if lang != detected_lang:
-                    parts.append(f"{LANG_EMOJIS.get(lang, '')}: {tg_format.render_telegram_html(text)}\n")
+        for lang, text in (result.get("translations") or {}).items():
+            if lang != detected_lang:
+                sections.append(
+                    f"{LANG_EMOJIS.get(lang, '🌐')} <b>Перевод ({lang.upper()}):</b>\n"
+                    f"{tg_format.render_telegram_html(text)}"
+                )
         if result.get("summary"):
-            parts.append(result["summary"])
+            sections.append(f"📌 <b>Краткое резюме:</b>\n{result['summary']}")
 
-    return "\n".join(parts).strip()
+    return "\n\n".join(sections).strip()
 
 
 def _tg_why(e) -> str:
@@ -3767,18 +3818,25 @@ def _voice_counts(result, mode, source, languages, body, binding):
         state.update(expected=len(targets), available=len(present))
         parse = 'HTML'
  # Compare the translation section independently of transcript and summary.
-        blocks = []
+        sections = []
+        orig_ok = True
         if mode == MODE_TRANSLATE:
-            orig_html = html.escape(tg_format.clean_formatted_text(result['original']), quote=False)
-            blocks.append(f"🎙️ <b>Исходный текст</b> ({LANG_EMOJIS.get(source, '')}):\n{orig_html}\n")
-        if mode in (MODE_TRANSLATE, MODE_BOTH) and translations:
-            blocks.append("🔄 <b>Переводы:</b>")
+            orig_inner = _render_voice_orig_inner(result)
+            orig_ok = bool(visible(_strip_markup(orig_inner, parse)))
+            sections.append(
+                f"🎙️ <b>Исходный текст</b> ({LANG_EMOJIS.get(source, '🌐')})\n"
+                f"<blockquote expandable>{orig_inner}</blockquote>"
+            )
+        if mode in (MODE_TRANSLATE, MODE_BOTH):
             for lang, value in translations.items():
                 if lang != source:
-                    blocks.append(f"{LANG_EMOJIS.get(lang, '')}: {tg_format.render_telegram_html(value)}\n")
+                    sections.append(
+                        f"{LANG_EMOJIS.get(lang, '🌐')} <b>Перевод ({lang.upper()}):</b>\n"
+                        f"{tg_format.render_telegram_html(value)}"
+                    )
         if mode in (MODE_SUMMARIZE, MODE_BOTH) and result.get('summary'):
-            blocks.append(result['summary'])
-        checked = bool(original) and body == "\n".join(blocks).strip()
+            sections.append(f"📌 <b>Краткое резюме:</b>\n{result['summary']}")
+        checked = bool(original) and orig_ok and body == "\n\n".join(sections).strip()
         if set(translations) - {source} - targets:
             checked = False
         for lang, text in present.items():
