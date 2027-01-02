@@ -737,8 +737,8 @@ async def _send_parts(context, chat_id, texts, reply_to_message_id=None, parse_m
                                    what, attempts=1 if voice is not None else 2)
         except BadRequest:
             raise
-        except Exception:
-            if voice is not None:
+        except Exception as send_exc:
+            if not _is_forbidden_exc(send_exc) and voice is not None:
                 voice['uncertain'] = True
             raise
         if voice is not None:
@@ -756,6 +756,10 @@ async def _send_parts(context, chat_id, texts, reply_to_message_id=None, parse_m
             continue
         except Exception as e:
             err = e
+        if voice is not None and offset == 0 and i == 0 and voice.get('acked', 0) == 0 and _is_peer_revoked(err):
+            voice['peer_revoked'] = True
+            voice['peer_revoked_why'] = _tg_why(err)
+            break
         if voice is not None and not _voice_denial(err):
             voice['uncertain'] = True
             break
@@ -2958,6 +2962,54 @@ _TEXT_EDIT_REFUSALS = (
     'bot_access_forbidden',
     'business_bot_missing',
 )
+_HARD_PEER_REVOKED_MARKERS = (
+    'business_peer_invalid',
+    'business_connection_invalid',
+    'business_connection_not_allowed',
+    'chat_write_forbidden',
+    'user_is_blocked',
+)
+_SOFT_PEER_REVOKED_MARKERS = (
+    *_HARD_PEER_REVOKED_MARKERS,
+    'business_bot_missing',
+    'bot_business_missing',
+    'bot_access_forbidden',
+)
+
+
+def _is_forbidden_exc(exc) -> bool:
+    forb = getattr(getattr(telegram, 'error', None), 'Forbidden', None)
+    return isinstance(forb, type) and issubclass(forb, BaseException) and isinstance(exc, forb)
+
+
+def _is_hard_peer_revoked(exc) -> bool:
+    """Deterministic 400/403 proving neither edit nor send can write to this peer (0 mutation)."""
+    if _is_forbidden_exc(exc):
+        return True
+    if not isinstance(exc, BadRequest):
+        return False
+    try:
+        why = str(exc).casefold()
+        if 'not modified' in why:
+            return False
+        return any(s in why for s in _HARD_PEER_REVOKED_MARKERS)
+    except Exception:
+        return False
+
+
+def _is_peer_revoked(exc) -> bool:
+    """Deterministic 400/403 peer/bot-permission refusal on initial send/placeholder (0 mutation)."""
+    if _is_hard_peer_revoked(exc):
+        return True
+    if not isinstance(exc, BadRequest):
+        return False
+    try:
+        why = str(exc).casefold()
+        if 'not modified' in why:
+            return False
+        return any(s in why for s in _SOFT_PEER_REVOKED_MARKERS)
+    except Exception:
+        return False
 
 
 def _can_edit_source_message(message, is_business: bool, is_caption: bool) -> bool:
@@ -3059,7 +3111,7 @@ async def _edit_text_message(
             logger.warning(f'[tg-net] edit_text: {_tg_why(ra)} — повтор {net_retries + 1}/3')
             await asyncio.sleep(wait_s)
         except NetworkError as ne:
-            if net_retries >= 2:
+            if _is_forbidden_exc(ne) or net_retries >= 2:
                 raise
             net_retries += 1
             logger.warning(f'[tg-net] edit_text: {_tg_why(ne)} — повтор {net_retries + 1}/3')
@@ -3174,7 +3226,7 @@ def _custom_confirm(response, message, value, entities, edited):
         return False
 
 
-async def _custom_deliver(context, message, raw, original, translations, records, edit):
+async def _custom_deliver(context, message, raw, original, translations, records, edit, _report=None):
     """No truncation, entity-free retry or extra message after an ambiguous return."""
     lines = _custom_blocks(translations, records)
     if not lines:
@@ -3205,6 +3257,11 @@ async def _custom_deliver(context, message, raw, original, translations, records
                 allow_plain_fallback=False,
             )
         except Exception as exc:
+            if _is_hard_peer_revoked(exc):
+                if isinstance(_report, dict):
+                    _report['peer_revoked'] = True
+                logger.warning(f'[text-translate] чат недоступен для ответа ({_tg_why(exc)}) — пропуск')
+                return False
             if not _text_edit_denial(exc):
                 logger.error(f'[text-translate] custom emoji unconfirmed, accepted=0 parts={len(blocks)} ({_tg_why(exc)})')
                 return False
@@ -3237,6 +3294,11 @@ async def _custom_deliver(context, message, raw, original, translations, records
                     allow_plain_fallback=False,
                 )
             except Exception as exc:
+                if index == 0 and len(seen) == 0 and _is_peer_revoked(exc):
+                    if isinstance(_report, dict):
+                        _report['peer_revoked'] = True
+                    logger.warning(f'[text-translate] чат недоступен для ответа ({_tg_why(exc)}) — пропуск')
+                    return False
                 logger.error(f'[text-translate] custom emoji unconfirmed, accepted={index} parts={len(blocks)} ({_tg_why(exc)})')
                 return False
             if (not _custom_confirm(response, message, value, sent_entities, False)
@@ -3352,9 +3414,12 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                     level('[text-translate] custom emoji incomplete target set, no send')
                     return
                 edit = _can_edit_source_message(message, is_business, is_caption)
+                custom_report = {}
                 try:
-                    if await _custom_deliver(context, message, raw, original_entities, translations, custom, edit):
+                    if await _custom_deliver(context, message, raw, original_entities, translations, custom, edit, _report=custom_report):
                         await translation_once.verified(claim, logger, route='emoji')
+                    elif custom_report.get('peer_revoked'):
+                        await translation_once.skip_peer(claim, logger, 'peer_revoked')
                 except Exception:
                     logger.error('[text-translate] custom emoji integrity not confirmed, no retry')
                 return
@@ -3413,6 +3478,10 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                     )
                 except Exception as exc:
                     # An ambiguous write must never trigger a second message.
+                    if _is_hard_peer_revoked(exc):
+                        logger.warning(f'[text-translate] чат недоступен для ответа ({_tg_why(exc)}) — пропуск')
+                        await translation_once.skip_peer(claim, logger, 'peer_revoked')
+                        return
                     if not _text_edit_denial(exc):
                         logger.error(f'[text-translate] edit outcome unknown, no retry ({_tg_why(exc)})')
                         return
@@ -3436,6 +3505,10 @@ async def handle_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE
                             allow_plain_fallback=True,
                         )
                     except Exception as exc:
+                        if len(seen) == 0 and _is_peer_revoked(exc):
+                            logger.warning(f'[text-translate] чат недоступен для ответа ({_tg_why(exc)}) — пропуск')
+                            await translation_once.skip_peer(claim, logger, 'peer_revoked')
+                            return
                         logger.error(f'[text-translate] reply outcome unknown, accepted={len(seen)} parts={len(parts)} ({_tg_why(exc)})')
                         return
                     if not _custom_confirm(response, message, value, sent_part_entities, False) or response.message_id in seen:
@@ -3738,7 +3811,8 @@ def _tg_why(e) -> str:
     msg = re.sub(r'(?i)unauthorized', 'unauth', msg)
     msg = re.sub(r'(?i)not enough rights', 'no rights', msg)
     msg = re.sub(r'\b(ERROR|CRITICAL)\b', lambda m: m.group(1).lower(), msg)
-    msg = msg.replace('ConnectionError', 'ConnErr').replace('TimeoutError', 'TimeoutErr')
+    msg = (msg.replace('ConnectionError', 'ConnErr').replace('TimeoutError', 'TimeoutErr')
+           .replace('NameError', 'NameErr').replace('ImportError', 'ImportErr'))
     return f"{type(e).__name__.replace('Error', '')}: {msg}"
 
 
@@ -4003,7 +4077,7 @@ async def _edit_voice_placeholder(processing_msg, text: str, parse_mode):
             logger.warning(f'[tg-net] edit_voice: {_tg_why(ra)} — повтор {net_retries + 1}/3')
             await asyncio.sleep(wait_s)
         except NetworkError as ne:
-            if net_retries >= 2:
+            if _is_forbidden_exc(ne) or net_retries >= 2:
                 raise
             net_retries += 1
             logger.warning(f'[tg-net] edit_voice: {_tg_why(ne)} — повтор {net_retries + 1}/3')
@@ -4039,6 +4113,12 @@ async def _send_result(context, message, processing_msg, result_message: str, mo
         try:
             response = await _edit_voice_placeholder(processing_msg, texts[0], parse_mode)
         except Exception as exc:
+            # Deterministic peer/connection revocation proves edit made zero mutation and reply would also fail.
+            if _is_hard_peer_revoked(exc):
+                state['peer_revoked'] = True
+                await _drop_processing(processing_msg, bcid)
+                logger.warning(f'[deliver] чат недоступен для ответа ({_tg_why(exc)}) — пропуск')
+                return
  # Fallback only after an explicit denial. A timeout or 'not modified'
  # can mean the first write already succeeded.
             if not _voice_denial(exc, edit=True):
@@ -4064,6 +4144,10 @@ async def _send_result(context, message, processing_msg, result_message: str, mo
     await _send_parts(context, chat_id, texts[offset:], reply_to_message_id=message.message_id,
                       parse_mode=parse_mode, business_connection_id=bcid,
                       numbering=(offset, len(texts)))
+    if state.get('peer_revoked') and edit != 'ok' and state['acked'] == 0 and not state['uncertain']:
+        await _drop_processing(processing_msg, bcid)
+        logger.warning(f"[deliver] чат недоступен для ответа ({state.get('peer_revoked_why', 'peer_revoked')}) — пропуск")
+        return
     _voice_receipt(mode, edit, len(texts))
     if state['uncertain']:
         (logger.warning if state.get('part_error') else logger.error)(
@@ -4229,6 +4313,10 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE, is_bu
     try:
         processing_msg = await message.reply_text("🔄 Обрабатываю голосовое сообщение...")
     except Exception as e:
+        if _is_peer_revoked(e):
+            logger.warning(f"[deliver] чат недоступен для «Обрабатываю…» ({_tg_why(e)}) — пропуск без обработки")
+            await translation_once.skip_media(claim, logger, 'peer_revoked')
+            return
         logger.warning(f"[deliver] «Обрабатываю…» не отправлено ({_tg_why(e)}) — обрабатываю без него")
 
     if not _voice_placeholder(message, processing_msg):
@@ -4315,17 +4403,20 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE, is_bu
         receipt_token = _voice_delivery.set(_voice_counts(result, mode, detected_lang, temp_languages, result_message, voice_binding))
         try:
             await _send_result(context, message, processing_msg, result_message, mode)
-            if _voice_delivery.get().get('reply_verified'):
+            delivery_state = _voice_delivery.get()
+            if delivery_state.get('reply_verified'):
                 route = {MODE_TRANSLATE: 'voice', MODE_SUMMARIZE: 'summary', MODE_BOTH: 'both'}[mode]
                 await translation_once.verified(claim, logger, route=route)
+            elif delivery_state.get('peer_revoked'):
+                await translation_once.skip_media(claim, logger, 'peer_revoked')
         finally:
             _voice_delivery.reset(receipt_token)
  # «Обрабатываю…» уже стало результатом или удалено — сбой дальше (озвучка)
  # не должен через _fail_quietly удалить показанный результат
         processing_msg = None
 
- # TTS если включён
-        if tts_enabled and mode in [MODE_TRANSLATE, MODE_BOTH]:
+ # TTS если включён (при отозванном доступе к чату синтез и отправку не делаем)
+        if tts_enabled and not delivery_state.get('peer_revoked') and mode in [MODE_TRANSLATE, MODE_BOTH]:
             await _handle_tts(context, message, result, detected_lang, enabled_languages)
 
     except _TgFileLost as e:

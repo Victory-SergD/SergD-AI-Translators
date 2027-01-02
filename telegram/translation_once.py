@@ -209,7 +209,8 @@ async def verified(token, logger, *, route=None):
 
 
 VALID_LANGS = ('ru', 'id', 'th', 'en')
-MEDIA_SKIP_REASONS = ('short_summarize', 'no_audio', 'no_speech', 'ignore_short', 'file_too_big')
+MEDIA_SKIP_REASONS = ('short_summarize', 'no_audio', 'no_speech', 'ignore_short', 'file_too_big', 'peer_revoked')
+PEER_SKIP_REASONS = ('peer_revoked',)
 
 
 async def no_target(token, detected, requested, report, logger):
@@ -242,4 +243,17 @@ async def skip_media(token, logger, reason=''):
         logger.error('[translate-once] skip not recorded, review required, no resend')
         return False
     logger.info(f'[translate-once] media skipped without reply reason={reason}')
+    return True
+
+
+async def skip_peer(token, logger, reason='peer_revoked'):
+    if not (isinstance(reason, str) and reason in PEER_SKIP_REASONS):
+        logger.error('[translate-once] invalid peer skip reason, review required')
+        return False
+    try:
+        await asyncio.to_thread(_change, ROOT, token, None)
+    except Exception:
+        logger.error('[translate-once] skip not recorded, review required, no resend')
+        return False
+    logger.info(f'[translate-once] peer unavailable, skipped without reply reason={reason}')
     return True
